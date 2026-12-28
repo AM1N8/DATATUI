@@ -30,6 +30,7 @@ __all__ = [
     "get_correlation_matrix",
     "get_top_correlations",
     "strength_label",
+    "trend_line",
 ]
 
 METHODS = ("pearson", "spearman", "cramers_v", "mixed")
@@ -233,6 +234,19 @@ def _correlation_p_value(value: float, count: int) -> float | None:
         return 0.0
     statistic = value * math.sqrt((count - 2) / (1 - value**2))
     return float(2 * stats.t.sf(abs(statistic), count - 2))
+
+
+def trend_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float] | None:
+    """Least-squares slope, intercept and r, or None when no line can be fitted."""
+    x_scale, y_scale = float(np.abs(x).max(initial=0)), float(np.abs(y).max(initial=0))
+    if len(x) < 3 or x.min() == x.max() or not y_scale:
+        return None
+    # Scaling to [-1, 1] first keeps the squares of huge values from overflowing.
+    result = stats.linregress(x / x_scale, y / y_scale)
+    slope, intercept = result.slope * y_scale / x_scale, result.intercept * y_scale
+    if not (math.isfinite(slope) and math.isfinite(intercept)):
+        return None
+    return slope, intercept, float(np.nan_to_num(result.rvalue))
 
 
 def analyze_correlations(df: pl.DataFrame) -> dict[str, Any]:

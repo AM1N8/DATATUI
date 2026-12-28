@@ -16,6 +16,7 @@ __all__ = [
     "p_value",
     "percent",
     "plural",
+    "signed",
     "truncate",
 ]
 
@@ -37,6 +38,13 @@ def number(value: Any) -> str:
     if magnitude >= 1:
         return f"{value:,.2f}"
     return f"{value:.3f}"
+
+
+def signed(value: float | None) -> str:
+    """Format a correlation: the sign always shows, except on zero."""
+    if value is None or not math.isfinite(value):
+        return MISSING
+    return "0.00" if abs(value) < 0.005 else f"{value:+.2f}"
 
 
 def axis(value: float) -> str:

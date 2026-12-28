@@ -3,7 +3,7 @@ import polars as pl
 import pytest
 from scipy import stats
 
-from datatui.core.correlations import CorrelationAnalyzer
+from datatui.core.correlations import CorrelationAnalyzer, trend_line
 
 
 @pytest.fixture(scope="module")
@@ -71,3 +71,14 @@ def test_top_lists_each_pair_once(related):
     assert len(keys) == len(set(keys))
     strengths = [abs(pair.correlation) for pair in top]
     assert strengths == sorted(strengths, reverse=True)
+
+
+def test_trend_line_matches_numpy_and_survives_extremes():
+    x = np.arange(50.0)
+    y = 3 * x + np.random.default_rng(0).normal(size=50)
+    slope, intercept, r = trend_line(x, y)
+    assert (slope, intercept) == pytest.approx(tuple(np.polyfit(x, y, 1)))
+    assert r == pytest.approx(np.corrcoef(x, y)[0, 1])
+    assert trend_line(x * 1e300, y * 1e300)[0] == pytest.approx(slope)
+    assert trend_line(np.ones(50), y) is None
+    assert trend_line(x[:2], y[:2]) is None
