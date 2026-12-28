@@ -1,11 +1,51 @@
-from pathlib import Path
-from typing import Optional, Dict, Any, Tuple
-import polars as pl
-from dataclasses import dataclass
+"""Read tabular files into Polars, coping with the mess real files arrive in."""
+
+from __future__ import annotations
+
+import codecs
 import logging
+import re
 import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+__all__ = ["SUPPORTED_EXTENSIONS", "DataLoader", "DatasetInfo", "LoaderError", "load_dataset"]
 
 logger = logging.getLogger(__name__)
+
+NULL_VALUES = ["", "NA", "N/A", "#N/A", "null", "NULL"]
+DELIMITERS = ",;\t|"
+
+_FORMATS = {
+    ".csv": "csv",
+    ".txt": "csv",
+    ".tsv": "tsv",
+    ".parquet": "parquet",
+    ".pq": "parquet",
+    ".xlsx": "excel",
+    ".xls": "excel",
+    ".json": "json",
+    ".jsonl": "jsonl",
+    ".ndjson": "jsonl",
+    ".arrow": "arrow",
+    ".feather": "feather",
+}
+SUPPORTED_EXTENSIONS = frozenset(_FORMATS)
+
+_UNNAMED = re.compile(r"^(|column_\d+|Unnamed: \d+|__UNNAMED__\d*)$")
+_DUPLICATED = re.compile(r"_duplicated_\d+$")
+_ISO_DATE = r"^\d{4}-\d{2}-\d{2}$"
+_ISO_DATETIME = r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$"
+_DECIMAL_COMMA = r"^[+-]?\d+(,\d+)?$"
+
+
+class LoaderError(Exception):
+    """The file could not be read; the message is safe to show to a user."""
+
 
 @dataclass
 class DatasetInfo:
@@ -16,343 +56,310 @@ class DatasetInfo:
     columns: int
     column_names: list[str]
     load_time_seconds: float
-    encoding: Optional[str] = None
-    warnings: list[str] = None
+    encoding: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
-    def __post_init__(self):
-        if self.warnings is None:
-            self.warnings = []
-
-class LoaderError(Exception):
-    pass
 
 class DataLoader:
-    FORMAT_EXTENSIONS = {
-        '.csv': "csv",
-        ".pq": "parquet",
-        ".xlsx": "excel",
-        ".tsv": "tsv",
-        ".txt": "csv",
-        ".json": "json",
-        ".parquet": "parquet",
-        ".xls": "excel",
-        ".arrow": "arrow",
-        ".feather": "feather",
-        ".jsonl": "jsonl",
-        ".ndjson": "jsonl"
-    }
+    FORMAT_EXTENSIONS = _FORMATS
 
     def __init__(self, lazy: bool = False, low_memory: bool = False):
         self.lazy = lazy
         self.low_memory = low_memory
-        self.info: Optional[DatasetInfo] = None
+        self.info: DatasetInfo | None = None
+        self._encoding: str | None = None
+        self._notes: list[str] = []
 
     def load(
-        self, 
-        file_path: str | Path, 
-        format: Optional[str] = None, 
-        **kwargs
+        self, file_path: str | Path, format: str | None = None, **kwargs: Any
     ) -> pl.DataFrame | pl.LazyFrame:
-        import time 
-        start_time = time.time()
-        file_path = Path(file_path)
-        
-        if not file_path.exists():
-            raise LoaderError(f"File {file_path} does not exist.")
-        
-        if not file_path.is_file():
-            raise LoaderError(f"Path {file_path} is not a file.")
-        
-        file_size_mb = file_path.stat().st_size / (1024 * 1024)
-        
-        if format is None:
-            format = self._detect_format(file_path)
+        path = Path(file_path).expanduser()
+        if not path.exists():
+            raise LoaderError(f"File not found: {path}")
+        if not path.is_file():
+            raise LoaderError(f"Not a file: {path}")
 
-        logger.info(f"Loading {format.upper()} file: {file_path} ({file_size_mb:.2f} MB)")
+        started = time.perf_counter()
+        self._encoding, self._notes = None, []
+        format = format or self._detect_format(path)
+        size_mb = path.stat().st_size / (1024 * 1024)
 
         try:
-            if format == 'csv' or format == 'tsv':
-                df, encoding = self._load_csv(file_path, format, **kwargs)
-            elif format == 'parquet':
-                df = self._load_parquet(file_path, **kwargs)
-                encoding = None
-            elif format == 'excel':
-                df = self._load_excel(file_path, **kwargs)
-                encoding = None
-            elif format == 'json' or format == 'jsonl':
-                df = self._load_json(file_path, format, **kwargs)
-                encoding = None
-            elif format == 'arrow' or format == 'feather':
-                df = self._load_arrow(file_path, **kwargs)
-                encoding = None
-            else:
-                raise LoaderError(f"Unsupported format: {format}")
-        except Exception as e:
-            raise LoaderError(f"Failed to load file: {str(e)}") from e
+            df = self._read(path, format, kwargs)
+        except LoaderError:
+            raise
+        except PermissionError as error:
+            raise LoaderError(f"Permission denied: {path}") from error
+        except Exception as error:
+            raise LoaderError(f"Could not read {path.name}: {_first_line(error)}") from error
 
-        if isinstance(df, pl.LazyFrame) and not self.lazy:
-            df = df.collect()
-
-        if isinstance(df, pl.LazyFrame):
+        if self.lazy:
             schema = df.collect_schema()
-            rows = -1
-            columns = len(schema)
-            column_names = schema.names()
+            rows, names = -1, schema.names()
         else:
-            rows, columns = df.shape
-            column_names = df.columns
-        
-        load_time = time.time() - start_time
+            df = self._clean(df)
+            rows, names = len(df), df.columns
 
         self.info = DatasetInfo(
-            file_path=file_path,
-            file_size_mb=file_size_mb,
+            file_path=path,
+            file_size_mb=size_mb,
             format=format,
             rows=rows,
-            columns=columns,
-            column_names=column_names,
-            load_time_seconds=load_time,
-            encoding=encoding,
+            columns=len(names),
+            column_names=names,
+            load_time_seconds=time.perf_counter() - started,
+            encoding=self._encoding,
+            warnings=[*self._notes, *_structure_warnings(names, rows)],
         )
-
-        self._validate_dataframe(df)
-        
-        logger.info(f"Loaded {rows} rows × {columns} columns in {load_time:.2f}s")
-        
+        logger.info("Loaded %s: %s rows, %s columns", path.name, rows, len(names))
         return df
-    
-    def _detect_format(self, file_path: Path) -> str:
-        suffix = file_path.suffix.lower()
-        if suffix in self.FORMAT_EXTENSIONS:
-            return self.FORMAT_EXTENSIONS[suffix]
-        logger.warning(f"Unknown file extension '{suffix}' for file {file_path}. Defaulting to CSV.")
-        return "csv"
-    
-    def _detect_encoding(self, file_path: Path, sample_size: int = 100000) -> str:
-        try:
-            import chardet
-            with open(file_path, 'rb') as f:
-                raw_data = f.read(sample_size)
-                result = chardet.detect(raw_data)
-                encoding = result['encoding']
-                confidence = result['confidence']
-                
-                logger.info(f"Detected encoding: {encoding} (confidence: {confidence:.2%})")
-                
-                if encoding:
-                    encoding = encoding.lower()
-                    encoding_map = {
-                        'ascii': 'utf-8',
-                        'windows-1252': 'cp1252',
-                        'iso-8859-1': 'latin-1',
-                    }
-                    encoding = encoding_map.get(encoding, encoding)
-                
-                return encoding or 'utf-8'
-        except ImportError:
-            logger.warning("chardet not installed, defaulting to utf-8")
-            return 'utf-8'
-        except Exception as e:
-            logger.warning(f"Encoding detection failed: {e}, defaulting to utf-8")
-            return 'utf-8'
-    
-    def _convert_to_utf8(self, file_path: Path, source_encoding: str) -> Path:
-        temp_fd, temp_path_str = tempfile.mkstemp(suffix='.csv', prefix='dataloader_')
-        temp_path = Path(temp_path_str)
-        
-        try:
-            with open(file_path, 'r', encoding=source_encoding, errors='replace') as f_in:
-                with open(temp_path, 'w', encoding='utf-8') as f_out:
-                    chunk_size = 1024 * 1024
-                    while True:
-                        chunk = f_in.read(chunk_size)
-                        if not chunk:
-                            break
-                        f_out.write(chunk)
-            
-            logger.info(f"Converted {source_encoding} to UTF-8: {temp_path}")
-            return temp_path
-        except Exception as e:
-            temp_path.unlink(missing_ok=True)
-            raise LoaderError(f"Failed to convert encoding: {e}") from e
-    
-    def _load_csv(
-        self, 
-        file_path: Path, 
-        format: str, 
-        **kwargs
-    ) -> Tuple[pl.DataFrame | pl.LazyFrame, str]:
-        separator = '\t' if format == 'tsv' else ','
-        
-        default_options = {
-            'separator': separator,
-            'infer_schema_length': 10000,
-            'try_parse_dates': True,
-            'null_values': ['NA', 'N/A', 'null', 'NULL', ''],
-            'ignore_errors': False,
-        }
-        
-        options = {**default_options, **kwargs}
-        options.pop('encoding', None)
-        
-        temp_file = None
-        try:
-            if self.lazy:
-                df = pl.scan_csv(file_path, encoding='utf8', **options)
-            else:
-                df = pl.read_csv(file_path, encoding='utf8', **options)
-            
-            logger.info("Successfully loaded with UTF-8 encoding")
-            return df, 'utf-8'
-        except Exception as utf8_error:
-            logger.debug(f"UTF-8 failed: {utf8_error}")
-            
-            try:
-                if self.lazy:
-                    df = pl.scan_csv(file_path, encoding='utf8-lossy', **options)
-                else:
-                    df = pl.read_csv(file_path, encoding='utf8-lossy', **options)
-                
-                logger.info("Successfully loaded with UTF-8 (lossy) encoding")
-                if self.info:
-                    self.info.warnings.append("File contained invalid UTF-8 bytes")
-                return df, 'utf-8-lossy'
-            except Exception as lossy_error:
-                logger.debug(f"UTF-8 lossy failed: {lossy_error}")
-                
-                try:
-                    detected_encoding = self._detect_encoding(file_path)
-                    logger.info(f"Converting from {detected_encoding} to UTF-8")
-                    
-                    temp_file = self._convert_to_utf8(file_path, detected_encoding)
-                    
-                    if self.lazy:
-                        df = pl.scan_csv(temp_file, encoding='utf8', **options)
-                    else:
-                        df = pl.read_csv(temp_file, encoding='utf8', **options)
-                    
-                    logger.info(f"Successfully loaded after converting from {detected_encoding}")
-                    return df, detected_encoding
-                except Exception as final_error:
-                    raise LoaderError(
-                        f"Could not load CSV with any encoding method. Last error: {final_error}"
-                    ) from final_error
-                finally:
-                    if temp_file and temp_file.exists():
-                        temp_file.unlink()
-    
-    def _load_parquet(self, file_path: Path, **kwargs) -> pl.DataFrame | pl.LazyFrame:
-        if self.lazy:
-            return pl.scan_parquet(file_path, **kwargs)
-        else:
-            return pl.read_parquet(file_path, **kwargs)
 
-    def _load_excel(self, file_path: Path, **kwargs) -> pl.DataFrame:
-        default_options = {
-            'sheet_id': 0,
-            'infer_schema_length': 1000,
-        }
-        options = {**default_options, **kwargs}
-        
-        try:
-            df = pl.read_excel(file_path, **options)
-        except Exception as e:
-            try:
-                df = pl.read_excel(file_path, engine='openpyxl', **options)
-            except Exception:
-                raise LoaderError(f"Failed to load Excel file: {e}") from e
-        return df
-    
-    def _load_json(
-        self, 
-        file_path: Path, 
-        format: str, 
-        **kwargs
+    # -- formats ---------------------------------------------------------------
+
+    def _detect_format(self, path: Path) -> str:
+        suffix = path.suffix.lower()
+        if suffix not in _FORMATS:
+            logger.warning("Unknown extension %r, reading %s as CSV", suffix, path.name)
+        return _FORMATS.get(suffix, "csv")
+
+    def _read(
+        self, path: Path, format: str, options: dict[str, Any]
     ) -> pl.DataFrame | pl.LazyFrame:
-        if format == 'jsonl':
+        match format:
+            case "csv" | "tsv":
+                return self._load_csv(path, format, options)
+            case "parquet":
+                reader = pl.scan_parquet if self.lazy else pl.read_parquet
+                df = reader(path, low_memory=self.low_memory, **options)
+            case "arrow" | "feather":
+                df = pl.scan_ipc(path, **options) if self.lazy else pl.read_ipc(path, **options)
+            case "jsonl" if self.lazy:
+                df = pl.scan_ndjson(path, **options)
+            case "jsonl":
+                df = _parse_iso_dates(pl.read_ndjson(path, **options))
+            case "json":
+                df = _parse_iso_dates(pl.read_json(path, **options))
+            case "excel":
+                df = self._load_excel(path, options)
+            case _:
+                raise LoaderError(f"Unsupported format: {format}")
+        return df.lazy() if self.lazy else df
+
+    def _load_excel(self, path: Path, options: dict[str, Any]) -> pl.DataFrame:
+        if "sheet_name" in options or "sheet_id" in options:
+            return pl.read_excel(path, **options)
+        sheets = pl.read_excel(path, sheet_id=0, raise_if_empty=False, **options)
+        name, df = next(((n, s) for n, s in sheets.items() if s.width), (None, None))
+        if df is None:
+            raise LoaderError(f"{path.name} has no data in any sheet")
+        if len(sheets) > 1:
+            self._notes.append(f"Workbook has {len(sheets)} sheets; showing '{name}'")
+        return df
+
+    # -- CSV -------------------------------------------------------------------
+
+    def _load_csv(
+        self, path: Path, format: str, options: dict[str, Any]
+    ) -> pl.DataFrame | pl.LazyFrame:
+        if path.stat().st_size == 0:
+            raise LoaderError(f"{path.name} is empty")
+
+        options = {
+            "infer_schema_length": 10_000,
+            "try_parse_dates": True,
+            "null_values": NULL_VALUES,
+            "low_memory": self.low_memory,
+            **options,
+        }
+        options.pop("encoding", None)
+        self._encoding = _detect_encoding(path)
+        if "separator" not in options:
+            options["separator"] = (
+                "\t" if format == "tsv" else _sniff_delimiter(path, self._encoding)
+            )
+
+        if self._encoding == "utf-8":
             if self.lazy:
-                return pl.scan_ndjson(file_path, **kwargs)
-            else:
-                return pl.read_ndjson(file_path, **kwargs)
-        else:
-            return pl.read_json(file_path, **kwargs)
-    
-    def _load_arrow(self, file_path: Path, **kwargs) -> pl.DataFrame | pl.LazyFrame:
-        if self.lazy:
-            return pl.scan_ipc(file_path, **kwargs)
-        else:
-            return pl.read_ipc(file_path, **kwargs)
-        
-    def _validate_dataframe(self, df: pl.DataFrame | pl.LazyFrame) -> None:
-        if self.info is None:
-            return
-        
-        if isinstance(df, pl.DataFrame):
-            if df.shape[0] == 0:
-                self.info.warnings.append("Dataset is empty (0 rows)")
-            
-            if df.shape[1] == 0:
-                self.info.warnings.append("Dataset has no columns")
-        
-        if isinstance(df, pl.LazyFrame):
-            column_names = df.collect_schema().names()
-        else:
-            column_names = df.columns
-            
-        if len(column_names) != len(set(column_names)):
-            duplicates = [name for name in column_names if column_names.count(name) > 1]
-            self.info.warnings.append(f"Duplicate column names found: {set(duplicates)}")
-        
-        unnamed = [name for name in column_names if name.startswith('column_')]
-        if unnamed:
-            self.info.warnings.append(f"Found {len(unnamed)} unnamed columns")
-    
-    def get_info(self) -> Optional[DatasetInfo]:
-        return self.info
+                return pl.scan_csv(path, **options)
+            return self._parse_csv(path, options)
+
+        # Polars only reads UTF-8, so anything else is transcoded first.
+        converted = _transcode(path, self._encoding)
+        try:
+            df = self._parse_csv(converted, options)
+        finally:
+            converted.unlink(missing_ok=True)
+        return df.lazy() if self.lazy else df
+
+    def _parse_csv(self, path: Path, options: dict[str, Any]) -> pl.DataFrame:
+        """Parse, relaxing one assumption at a time when the strict read fails."""
+        attempts: list[tuple[dict[str, Any], str | None]] = [
+            ({}, None),
+            ({"infer_schema_length": None}, None),
+            (
+                {"infer_schema_length": None, "truncate_ragged_lines": True},
+                "Some rows had extra fields, which were dropped",
+            ),
+        ]
+        error: Exception | None = None
+        for changes, note in attempts:
+            try:
+                df = pl.read_csv(path, **{**options, **changes})
+            except pl.exceptions.NoDataError as empty:
+                raise LoaderError("The file contains no data") from empty
+            except pl.exceptions.PolarsError as failure:
+                error = failure
+                continue
+            if note:
+                self._notes.append(note)
+            return df
+        raise LoaderError(f"Could not parse the file: {_first_line(error)}") from error
+
+    # -- cleanup ---------------------------------------------------------------
+
+    def _clean(self, df: pl.DataFrame) -> pl.DataFrame:
+        floats = [name for name in df.columns if df[name].dtype.is_float()]
+        nan_count = sum(int(df[name].is_nan().sum() or 0) for name in floats)
+        if nan_count:
+            df = df.with_columns(pl.col(name).fill_nan(None) for name in floats)
+            self._notes.append(f"{nan_count:,} NaN values treated as missing")
+
+        commas = [name for name in df.columns if _uses_decimal_comma(df[name])]
+        if commas:
+            df = df.with_columns(
+                pl.col(name).str.strip_chars().str.replace(",", ".").cast(pl.Float64)
+                for name in commas
+            )
+            self._notes.append(f"Read decimal commas as numbers in: {', '.join(commas)}")
+        return df
+
+
+def _first_line(error: object) -> str:
+    return str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+
+
+def _structure_warnings(names: list[str], rows: int) -> list[str]:
+    warnings = []
+    if rows == 0:
+        warnings.append("Dataset is empty (0 rows)")
+    if not names:
+        warnings.append("Dataset has no columns")
+    if unnamed := sum(1 for name in names if is_unnamed(name)):
+        warnings.append(f"{unnamed} unnamed column{'s' if unnamed > 1 else ''}")
+    if duplicated := sorted({_DUPLICATED.sub("", n) for n in names if is_duplicate_name(n)}):
+        warnings.append(f"Duplicate column names: {', '.join(duplicated)}")
+    return warnings
+
+
+def is_unnamed(name: str) -> bool:
+    return bool(_UNNAMED.match(name))
+
+
+def is_duplicate_name(name: str) -> bool:
+    """Polars renames a repeated header ``x`` to ``x_duplicated_0``."""
+    return bool(_DUPLICATED.search(name))
+
+
+def _is_utf8(path: Path) -> bool:
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    with path.open("rb") as file:
+        while chunk := file.read(8 * 1024 * 1024):
+            try:
+                decoder.decode(chunk)
+            except UnicodeDecodeError:
+                return False
+    try:
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _detect_encoding(path: Path, sample_size: int = 256 * 1024) -> str:
+    with path.open("rb") as file:
+        sample = file.read(sample_size)
+    if sample.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if _is_utf8(path):
+        return "utf-8"
+
+    import chardet
+
+    guess = (chardet.detect(sample)["encoding"] or "").lower()
+    # Windows-1252 is a superset of Latin-1 that also covers curly quotes and
+    # the euro sign, so it is the better reading of either label.
+    if guess in ("", "ascii", "utf-8", "iso-8859-1", "windows-1252"):
+        return "cp1252"
+    return guess
+
+
+def _transcode(path: Path, encoding: str) -> Path:
+    with (
+        path.open("r", encoding=encoding, errors="replace", newline="") as source,
+        tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", newline="", suffix=".csv", prefix="datatui_", delete=False
+        ) as target,
+    ):
+        while chunk := source.read(1024 * 1024):
+            target.write(chunk)
+    return Path(target.name)
+
+
+def _sniff_delimiter(path: Path, encoding: str) -> str:
+    """Pick the delimiter that splits the first lines into the same number of fields."""
+    with path.open("r", encoding=encoding, errors="replace") as file:
+        lines = [line for line in (file.readline(65_536) for _ in range(20)) if line.strip()]
+    outside_quotes = [re.sub(r'"[^"]*"', "", line) for line in lines]
+
+    best, best_score = ",", (0.0, 0)
+    for delimiter in DELIMITERS:
+        counts = [line.count(delimiter) for line in outside_quotes]
+        if not counts or counts[0] == 0:
+            continue
+        agreement = sum(1 for count in counts if count == counts[0]) / len(counts)
+        if (agreement, counts[0]) > best_score:
+            best, best_score = delimiter, (agreement, counts[0])
+    return best
+
+
+def _uses_decimal_comma(series: pl.Series) -> bool:
+    """Recognise text such as ``1,0833``, but not thousands such as ``1,200``."""
+    if series.dtype != pl.String:
+        return False
+    head = series.drop_nulls().head(200).str.strip_chars()
+    if len(head) == 0 or not head.str.contains(_DECIMAL_COMMA).all():
+        return False
+    values = series.drop_nulls().str.strip_chars()
+    if not values.str.contains(_DECIMAL_COMMA).all():
+        return False
+    fractions = values.str.extract(r",(\d+)$").drop_nulls()
+    return len(fractions) > 0 and bool((fractions.str.len_chars() != 3).any())
+
+
+def _parse_iso_dates(df: pl.DataFrame) -> pl.DataFrame:
+    """JSON has no date type, so ISO strings are converted once they all agree."""
+    converted = []
+    for name in df.columns:
+        if df[name].dtype != pl.String:
+            continue
+        head = df[name].drop_nulls().head(100)
+        if len(head) == 0:
+            continue
+        try:
+            if head.str.contains(_ISO_DATE).all():
+                converted.append(df[name].str.to_date("%Y-%m-%d"))
+            elif head.str.contains(_ISO_DATETIME).all():
+                converted.append(df[name].str.to_datetime())
+        except pl.exceptions.PolarsError:
+            continue
+    return df.with_columns(converted) if converted else df
 
 
 def load_dataset(
-    file_path: str | Path,
-    format: Optional[str] = None,
-    lazy: bool = False,
-    **kwargs
-) -> pl.DataFrame:
+    file_path: str | Path, format: str | None = None, lazy: bool = False, **kwargs: Any
+) -> pl.DataFrame | pl.LazyFrame:
     loader = DataLoader(lazy=lazy)
     df = loader.load(file_path, format=format, **kwargs)
-    
-    if loader.info and loader.info.warnings:
-        for warning in loader.info.warnings:
-            logger.warning(warning)
-    
+    for warning in loader.info.warnings if loader.info else []:
+        logger.warning(warning)
     return df
-
-
-def preview_dataset(file_path: str | Path, n_rows: int = 5) -> Dict[str, Any]:
-    file_path = Path(file_path)
-    file_size_mb = file_path.stat().st_size / (1024 * 1024)
-    
-    loader = DataLoader()
-    format = loader._detect_format(file_path)
-    
-    try:
-        if format in ['csv', 'tsv']:
-            df_preview = pl.read_csv(file_path, n_rows=n_rows, encoding='utf8-lossy')
-        elif format == 'parquet':
-            df_preview = pl.read_parquet(file_path, n_rows=n_rows)
-        elif format == 'excel':
-            df_preview = pl.read_excel(file_path, sheet_id=0)
-            df_preview = df_preview.head(n_rows)
-        else:
-            df_preview = load_dataset(file_path).head(n_rows)
-        
-        return {
-            'file_path': str(file_path),
-            'file_size_mb': file_size_mb,
-            'format': format,
-            'columns': len(df_preview.columns),
-            'column_names': df_preview.columns,
-            'dtypes': {col: str(dtype) for col, dtype in zip(df_preview.columns, df_preview.dtypes)},
-            'preview': df_preview,
-        }
-    except Exception as e:
-        raise LoaderError(f"Failed to preview file: {e}") from e
