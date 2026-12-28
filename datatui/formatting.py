@@ -1,0 +1,92 @@
+"""Human-readable values, shared by the CLI, the TUI and the reports."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from rich.cells import cell_len, set_cell_size
+
+__all__ = [
+    "MISSING",
+    "axis",
+    "label",
+    "megabytes",
+    "number",
+    "p_value",
+    "percent",
+    "plural",
+    "truncate",
+]
+
+MISSING = "–"
+
+
+def number(value: Any) -> str:
+    """Format a number with separators and only as many decimals as it needs."""
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return MISSING
+    value = float(value)
+    magnitude = abs(value)
+    if magnitude >= 1e12 or 0 < magnitude < 0.001:
+        return f"{value:.2e}"
+    if value == int(value):
+        return f"{value:,.0f}"
+    if magnitude >= 100:
+        return f"{value:,.1f}"
+    if magnitude >= 1:
+        return f"{value:,.2f}"
+    return f"{value:.3f}"
+
+
+def axis(value: float) -> str:
+    """Format a number for a chart axis, where every character counts."""
+    magnitude = abs(value)
+    for limit, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e4, "k")):
+        if magnitude >= limit:
+            return f"{value / (1e3 if suffix == 'k' else limit):.3g}{suffix}"
+    if magnitude and magnitude < 0.001:
+        return f"{value:.0e}"
+    return f"{value:.4g}"
+
+
+def percent(value: float) -> str:
+    """Format a percentage without rounding a small share down to zero."""
+    if 0 < value < 0.1:
+        return "<0.1%"
+    if 99.9 < value < 100:
+        return ">99.9%"
+    return f"{value:.0f}%" if value in (0, 100) else f"{value:.1f}%"
+
+
+def p_value(value: float | None) -> str:
+    if value is None:
+        return MISSING
+    return "<0.001" if value < 0.001 else f"{value:.3f}"
+
+
+def megabytes(value: float) -> str:
+    size = value * 1024 * 1024
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    raise AssertionError("unreachable")
+
+
+def plural(count: int, noun: str) -> str:
+    """Return ``1 row`` or ``2,000 rows``."""
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def label(name: str) -> str:
+    """Turn a ``snake_case`` key into words; blank column names stay visible."""
+    return name.replace("_", " ") if name.strip() else "(unnamed)"
+
+
+def truncate(text: Any, width: int) -> str:
+    """Fit text on one line of ``width`` cells, counting wide characters as two."""
+    line = " ".join(str(text).split())
+    if cell_len(line) <= width:
+        return line
+    return set_cell_size(line, max(0, width - 1)).rstrip() + "…" if width > 0 else ""
