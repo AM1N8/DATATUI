@@ -1,0 +1,131 @@
+/* Three ideas hold the look together: panels are marked by a rule along the top
+   rather than a box, colour is kept for data and state, and the accent always
+   means "where you are". */
+
+Screen { background: $background; color: $foreground; }
+#body { height: 1fr; }
+
+/* -- top bar ------------------------------------------------------------- */
+
+TopBar { height: 1; background: $panel; padding: 0 1; }
+TopBar > #file { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+TopBar > #score { width: auto; height: 1; }
+
+/* -- sidebar ------------------------------------------------------------- */
+
+Sidebar { width: 24; background: $surface; padding: 1 0 0 0; }
+Sidebar .group { height: 1; color: $muted; padding: 0 0 0 2; }
+Sidebar .gap { height: 1; }
+NavItem { height: 1; width: 1fr; }
+NavItem:hover { background: $panel; }
+NavItem.-current { background: $cursor; }
+
+/* -- views --------------------------------------------------------------- */
+
+#views { width: 1fr; height: 1fr; }
+View { padding: 1 2 0 2; height: 1fr; }
+Headline { height: auto; margin-bottom: 1; }
+.panel {
+    background: $surface;
+    border-top: solid $line;
+    border-title-color: $muted;
+    border-title-background: $background;
+    border-subtitle-color: $muted;
+    border-subtitle-background: $background;
+    padding: 0 1;
+}
+.panel:focus, .panel:focus-within { border-top: solid $primary; border-title-color: $foreground; }
+
+.split { layout: horizontal; height: 1fr; }
+.master { width: 3fr; height: 1fr; }
+.detail { width: 2fr; height: 1fr; margin-left: 2; scrollbar-gutter: stable; }
+.detail > Static { height: auto; padding: 0 0 1 0; }
+.panel Static, .dialog Static { background: $surface; }
+* { scrollbar-size: 1 1; }
+
+DataTable { height: 1fr; background: $surface; }
+DataTable:focus { background-tint: $foreground 0%; }
+DataTable > .datatable--header { background: $surface; color: $muted; text-style: none; }
+DataTable:focus > .datatable--header { background-tint: $foreground 0%; }
+DataTable > .datatable--header-hover { background: $panel; color: $foreground; }
+DataTable > .datatable--even-row, DataTable:dark > .datatable--even-row { background: $surface; }
+DataTable > .datatable--hover { background: $panel; }
+DataTable > .datatable--fixed { background: $surface; }
+DataTable:focus > .datatable--cursor, DataTable:focus > .datatable--fixed-cursor { background: $cursor; }
+
+.filter { display: none; border: none; height: 1; padding: 0 1; margin-bottom: 1; background: $panel; }
+.filter.-open { display: block; }
+.filter:focus { background: $panel; }
+
+/* -- loading and failure --------------------------------------------------- */
+
+#loading, #failure { align: center middle; height: 1fr; }
+#loading Static, #failure Static { width: auto; height: auto; }
+#loading LoadingIndicator { height: 1; width: 20; color: $primary; margin-top: 1; background: $background; }
+#failure Vertical { width: 72; max-width: 90%; height: auto; padding: 1 2; background: $surface; border-top: solid $error; }
+#failure Static { width: 1fr; }
+LoadingIndicator { color: $primary; background: $background; }
+
+/* -- overview -------------------------------------------------------------- */
+
+#summary { height: 12; }
+#quality { width: 42; height: 100%; }
+#findings { width: 1fr; height: 100%; margin-left: 2; padding: 0; }
+#rows { height: 1fr; margin-top: 1; }
+#gauge { height: 3; width: 1fr; margin: 1 0; }
+OptionList, .panel OptionList { background: $surface; border: none; }
+#findings { border-top: solid $line; }
+#findings:focus { border-top: solid $primary; }
+OptionList > .option-list--option { padding: 0 1; }
+OptionList:focus { background-tint: $foreground 0%; }
+
+/* -- plots ----------------------------------------------------------------- */
+
+#controls { width: 34; height: 1fr; overflow-y: auto; }
+#types { height: auto; max-height: 12; margin-bottom: 1; }
+#controls Label { color: $muted; margin-top: 1; }
+#controls Select { height: auto; }
+#controls SelectCurrent, #controls SelectionList { border: none; background: $panel; padding: 0 1; }
+#controls SelectionList { height: auto; max-height: 9; }
+#controls SelectOverlay { border: none; background: $panel; }
+#controls :focus > SelectCurrent, #controls SelectionList:focus { background: $cursor; }
+#fields { height: auto; }
+#save { margin: 1 0; width: 100%; }
+#preview { width: 1fr; height: 1fr; margin-left: 2; padding: 1 1 0 1; }
+Button { border: none; height: 1; min-width: 10; background: $panel; color: $foreground; text-style: none; }
+Button:hover, Button:focus { background: $primary; color: $background; text-style: none; border: none; }
+
+/* -- dialogs ---------------------------------------------------------------- */
+
+ModalScreen { align: center middle; background: $background 70%; }
+.dialog { background: $surface; border-top: solid $primary; border-title-color: $foreground;
+          border-title-background: $surface; padding: 1 2; height: auto; }
+#help { width: 74; max-width: 94%; max-height: 90%; }
+#help VerticalScroll { height: auto; max-height: 100%; }
+#saver { width: 72; max-width: 94%; }
+#saver Input { border: none; height: 1; background: $panel; padding: 0 1; margin: 1 0; }
+#saver Horizontal { height: 1; margin-top: 1; }
+#saver Button { margin-right: 2; }
+#column { width: 88%; max-width: 130; height: 90%; }
+#column VerticalScroll { height: 1fr; }
+.hint { color: $muted; height: auto; }
+
+/* -- smaller terminals ------------------------------------------------------ */
+
+.-medium Sidebar, .-narrow Sidebar { width: 5; }
+.-medium Sidebar .group, .-narrow Sidebar .group { display: none; }
+.-medium .split, .-narrow .split { layout: vertical; }
+.-medium .detail, .-narrow .detail { width: 100%; height: 3fr; margin: 1 0 0 0; }
+.-medium .master, .-narrow .master { width: 100%; height: 2fr; }
+.-narrow View { padding: 0 1; }
+.-narrow #summary { layout: vertical; height: 2fr; }
+.-narrow #quality { width: 100%; height: 9; }
+.-narrow #findings { width: 100%; margin: 1 0 0 0; height: 1fr; }
+.-narrow #plots .split, .-medium #plots .split { layout: horizontal; }
+.-narrow #controls { width: 24; }
+.-medium #controls { width: 28; }
+.-narrow #column, .-medium #column { width: 96%; }
+.-short View { padding-top: 0; }
+.-short Headline { margin-bottom: 0; }
+.-short #rows { display: none; }
+.-short #summary { height: 1fr; }

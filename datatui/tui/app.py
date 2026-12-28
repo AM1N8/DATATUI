@@ -1,177 +1,359 @@
+"""The application: loads the file, holds the views and moves between them."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
-import polars as pl
-from textual.app import App, ComposeResult
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
+from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, LoadingIndicator
-from textual import work
+from textual.screen import Screen
+from textual.widgets import ContentSwitcher, Footer, LoadingIndicator, Static
+from textual.worker import get_current_worker
 
-from datatui.core.loader import DataLoader, load_dataset
+from datatui import formatting as fmt
+from datatui.cli.banner import LOGO
+from datatui.config import Settings
 from datatui.core.analyzer import DataAnalyzer
-
-from datatui.tui.screens.overview import OverviewScreen
-from datatui.tui.screens.schema import SchemaScreen
-from datatui.tui.screens.statistics import StatisticsScreen
-from datatui.tui.screens.missing import MissingScreen
-from datatui.tui.screens.outliers import OutliersScreen
-from datatui.tui.screens.correlations import CorrelationsScreen
-from datatui.tui.screens.distributions import DistributionsScreen
-from datatui.tui.screens.visualize import VisualizeScreen
+from datatui.core.loader import DataLoader, DatasetInfo, LoaderError
+from datatui.palette import PALETTES, Palette, blend, get_palette
+from datatui.tui.modals import ColumnScreen, HelpScreen, SaveScreen
+from datatui.tui.theme import DEFAULT_VARIABLES, THEMES, theme_name
+from datatui.tui.views import GROUPS, VIEWS
+from datatui.tui.views.base import TableView, View
+from datatui.tui.views.correlations import CorrelationsView
+from datatui.tui.views.plots import PlotsView
+from datatui.tui.widgets import NavItem, Sidebar, TopBar
 
 __all__ = ["DatatuiApp"]
 
-SCREENS = {
-    "overview": OverviewScreen,
-    "schema": SchemaScreen,
-    "statistics": StatisticsScreen,
-    "missing": MissingScreen,
-    "outliers": OutliersScreen,
-    "correlations": CorrelationsScreen,
-    "distributions": DistributionsScreen,
-    "visualize": VisualizeScreen,
-}
 
-SCREEN_LABELS = [
-    ("1  Overview", "overview"),
-    ("2  Schema", "schema"),
-    ("3  Statistics", "statistics"),
-    ("4  Missing", "missing"),
-    ("5  Outliers", "outliers"),
-    ("6  Correlations", "correlations"),
-    ("7  Distributions", "distributions"),
-    ("8  Visualize", "visualize"),
-]
+class ColumnProvider(Provider):
+    """Lets the command palette open any column by name."""
+
+    @property
+    def _columns(self) -> list[str]:
+        analyzer = self.app.analyzer  # type: ignore[attr-defined]
+        return analyzer.df.columns if analyzer else []
+
+    async def discover(self) -> Hits:
+        for name in self._columns[:20]:
+            yield DiscoveryHit(
+                Text(f"Column: {fmt.label(name)}"),
+                partial(self.app.inspect_column, name),  # type: ignore[attr-defined]
+            )
+
+    async def search(self, query: str) -> Hits:
+        matcher = self.matcher(query)
+        for name in self._columns:
+            text = f"Column: {fmt.label(name)}"
+            if (score := matcher.match(text)) > 0:
+                yield Hit(
+                    score,
+                    matcher.highlight(text),
+                    partial(self.app.inspect_column, name),  # type: ignore[attr-defined]
+                )
 
 
-class DatatuiApp(App):
-
-    CSS_PATH = "styles/main.tcss"
-
+class DatatuiApp(App[None]):
     TITLE = "DataTUI"
+    CSS_PATH = "styles.tcss"
+    COMMANDS = App.COMMANDS | {ColumnProvider}
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (80, "-medium"), (124, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-tall")]
 
     BINDINGS = [
-        Binding("1", "switch_screen('overview')", "Overview", show=True),
-        Binding("2", "switch_screen('schema')", "Schema", show=True),
-        Binding("3", "switch_screen('statistics')", "Statistics", show=True),
-        Binding("4", "switch_screen('missing')", "Missing", show=True),
-        Binding("5", "switch_screen('outliers')", "Outliers", show=True),
-        Binding("6", "switch_screen('correlations')", "Correlations", show=True),
-        Binding("7", "switch_screen('distributions')", "Distributions", show=True),
-        Binding("8", "switch_screen('visualize')", "Visualize", show=True),
-        Binding("v", "switch_screen('visualize')", "Visualize", show=False),
-        Binding("q", "quit", "Quit", show=True),
-        Binding("r", "refresh_data", "Refresh", show=True),
+        *(
+            Binding(str(number), f"view('{view.KEY}')", view.LABEL, show=False)
+            for number, view in enumerate(VIEWS, 1)
+        ),
+        Binding("v", "view('plots')", "Plots", show=False),
+        Binding("left_square_bracket", "step(-1)", "Previous view", show=False),
+        Binding("right_square_bracket", "step(1)", "Next view", show=False),
+        Binding("e", "report", "Report"),
+        Binding("r", "reload", "Reload"),
+        Binding("t", "next_theme", "Theme"),
+        Binding("question_mark", "help", "Help", key_display="?"),
+        Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, file_path: Path, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self.file_path = file_path
-        self.analyzer: Optional[DataAnalyzer] = None
-        self._current_screen_name = "overview"
+    def __init__(self, file: Path, theme: str = "dark", settings: Settings | None = None):
+        super().__init__()
+        self.file = Path(file)
+        self.settings = settings or Settings()
+        self.palette: Palette = get_palette(theme)
+        self.analyzer: DataAnalyzer | None = None
+        self.info: DatasetInfo | None = None
+        self.current = VIEWS[0].KEY
+        for item in THEMES:
+            self.register_theme(item)
+        self.theme = theme_name(self.palette)
+
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        return DEFAULT_VARIABLES
 
     def compose(self) -> ComposeResult:
-        yield Header()
-        yield Horizontal(
-            Vertical(
-                Static("  DataTUI", classes="screen-title"),
-                ListView(
-                    *[
-                        ListItem(Label(label), id=f"nav-{name}")
-                        for label, name in SCREEN_LABELS
-                    ],
-                    id="nav-list",
-                ),
-                id="sidebar",
-            ),
-            Vertical(
-                Static("Loading dataset...", id="status-bar"),
-                LoadingIndicator(id="main-loading"),
-                id="main-content",
-            ),
-        )
-        yield Footer()
+        yield TopBar()
+        with Horizontal(id="body"):
+            yield Sidebar(
+                [(title, [(view.KEY, view.LABEL) for view in views]) for title, views in GROUPS]
+            )
+            with ContentSwitcher(initial="loading", id="views"):
+                with Vertical(id="loading"):
+                    yield Static(id="logo")
+                    yield Static(id="progress")
+                    yield LoadingIndicator()
+                with Vertical(id="failure"), Vertical():
+                    yield Static(id="problem")
+                for view in VIEWS:
+                    yield view()
+        yield Footer(show_command_palette=False)
 
     def on_mount(self) -> None:
-        self.sub_title = str(self.file_path.name)
-        self.load_dataset()
+        self.load()
 
-    def load_dataset(self) -> None:
-        loading = self.query_one("#main-loading", LoadingIndicator)
-        status = self.query_one("#status-bar", Static)
-        loading.display = True
-        status.update(f"  Loading {self.file_path.name}...")
-        self._load_dataset_worker()
+    # -- loading -----------------------------------------------------------------------
 
-    @work(exclusive=True, thread=True)
-    def _load_dataset_worker(self) -> None:
+    @property
+    def switcher(self) -> ContentSwitcher:
+        return self.query_one("#views", ContentSwitcher)
+
+    def load(self) -> None:
+        self.analyzer = self.info = None
+        self.query_one(TopBar).show(self.file.name, None, None)
+        self.query_one("#logo", Static).update(self._logo())
+        size = ""
+        with contextlib.suppress(OSError):
+            size = f" ({fmt.megabytes(self.file.stat().st_size / 1024 / 1024)})"
+        progress = Text(f"\nReading {self.file.name}{size}", self.palette.muted)
+        self.query_one("#progress", Static).update(progress)
+        self.switcher.current = "loading"
+        self._load(self.file)
+
+    def _logo(self) -> Text:
+        if self.size.width < 70:
+            return Text.assemble(("▂▅█ ", self.palette.primary), ("DataTUI", "bold"))
+        outline = blend(self.palette.background, self.palette.primary, 0.45)
+        text = Text()
+        for character in LOGO:
+            text.append(character, self.palette.primary if character == "█" else outline)
+        return text
+
+    @work(thread=True, exclusive=True, group="load")
+    def _load(self, file: Path) -> None:
+        worker = get_current_worker()
+        loader = DataLoader()
         try:
-            df = load_dataset(self.file_path, lazy=False)
-            if isinstance(df, pl.LazyFrame):
-                df = df.collect()
+            df = loader.load(file)
+        except LoaderError as error:
+            if not worker.is_cancelled:
+                self.call_from_thread(self._load_failed, str(error))
+            return
+        assert loader.info is not None
+        if not worker.is_cancelled:
+            self.call_from_thread(self._loaded, DataAnalyzer(df, file.stem), loader.info)
 
-            analyzer = DataAnalyzer(df, dataset_name=self.file_path.stem)
-            self.analyzer = analyzer
+    def _load_failed(self, message: str) -> None:
+        text = Text.assemble(
+            ("✗ ", f"bold {self.palette.error}"),
+            ("This file could not be opened", "bold"),
+            f"\n\n{message}\n\n",
+            ("Press ", self.palette.muted),
+            ("r", self.palette.primary),
+            (" to try again or ", self.palette.muted),
+            ("q", self.palette.primary),
+            (" to quit.", self.palette.muted),
+        )
+        self.query_one("#problem", Static).update(text)
+        self.switcher.current = "failure"
 
-            self.call_from_thread(
-                self._on_data_loaded,
-                f"  {self.file_path.name} | {len(df):,} rows x {len(df.columns)} cols",
-            )
-        except Exception as e:
-            self.call_from_thread(
-                self._on_load_error, str(e)
-            )
+    def _loaded(self, analyzer: DataAnalyzer, info: DatasetInfo) -> None:
+        self.analyzer, self.info = analyzer, info
+        self.query_one(TopBar).show(self.file.name, info, None)
+        for warning in info.warnings:
+            self.notify(warning, title="While reading", severity="warning", markup=False)
+        self.show_view(self.current)
+        self._measure(analyzer)
 
-    def _on_data_loaded(self, status_text: str) -> None:
-        loading = self.query_one("#main-loading", LoadingIndicator)
-        loading.display = False
+    @work(thread=True, exclusive=True, group="measure")
+    def _measure(self, analyzer: DataAnalyzer) -> None:
+        """Fill in the sidebar, which also has results ready before they are asked for."""
+        worker = get_current_worker()
+        for view, read in _READOUTS:
+            if worker.is_cancelled:
+                return
+            try:
+                readout = read(analyzer, self.palette)
+            except Exception as error:  # the view itself will show what went wrong
+                self.log.error(f"{view}: {error}")
+                continue
+            if not worker.is_cancelled:
+                with contextlib.suppress(RuntimeError):
+                    self.call_from_thread(self._show_readout, analyzer, view, readout)
 
-        status = self.query_one("#status-bar", Static)
-        status.update(status_text)
+    def _show_readout(self, analyzer: DataAnalyzer, view: str, readout: Text) -> None:
+        if self.analyzer is not analyzer:
+            return
+        self.query_one(Sidebar).set_readout(view, readout)
+        if view == "overview":
+            quality = analyzer.get_data_quality_score()
+            self.query_one(TopBar).show(self.file.name, self.info, quality)
 
-        for name, screen_class in SCREENS.items():
-            self.install_screen(screen_class, name=name)
+    # -- moving around -----------------------------------------------------------------
 
-        self.push_screen("overview")
-        self._current_screen_name = "overview"
-
-    def _on_load_error(self, message: str) -> None:
-        loading = self.query_one("#main-loading", LoadingIndicator)
-        loading.display = False
-        status = self.query_one("#status-bar", Static)
-        status.update(f"  Error: {message}")
-
-    def action_switch_screen(self, screen_name: str) -> None:
+    def show_view(self, key: str, columns: Iterable[str] = ()) -> None:
+        """Bring a view to the front, on the row for ``columns`` if they are given."""
+        self.current = key
+        self.query_one(Sidebar).select(key)
         if self.analyzer is None:
             return
-        if screen_name == self._current_screen_name:
+        view = self.query_one(f"#{key}", View)
+        columns = list(columns)
+        if columns and isinstance(view, CorrelationsView):
+            view.go_to_columns(columns)
+        elif columns and isinstance(view, TableView):
+            view.go_to(columns[0])
+        if self.switcher.current != key:
+            self.switcher.current = key
+        view.activate(self.analyzer)
+
+    def action_view(self, key: str) -> None:
+        self.show_view(key)
+
+    def action_step(self, change: int) -> None:
+        keys = [view.KEY for view in VIEWS]
+        self.show_view(keys[(keys.index(self.current) + change) % len(keys)])
+
+    @on(NavItem.Chosen)
+    def _nav_chosen(self, event: NavItem.Chosen) -> None:
+        self.show_view(event.view)
+
+    def inspect_column(self, column: str) -> None:
+        if self.analyzer and column in self.analyzer.df.columns:
+            self.push_screen(ColumnScreen(column))
+
+    def open_plot(self, key: str, values: dict[str, Any]) -> None:
+        self.query_one(PlotsView).choose(key, values)
+        self.show_view(PlotsView.KEY)
+
+    # -- actions -----------------------------------------------------------------------
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
+
+    def action_reload(self) -> None:
+        self.load()
+
+    def action_next_theme(self) -> None:
+        names = [*PALETTES]
+        self.use_palette(names[(names.index(self.palette.name) + 1) % len(names)])
+
+    def use_palette(self, name: str) -> None:
+        self.palette = get_palette(name)
+        self.theme = theme_name(self.palette)
+
+    def watch_theme(self, theme: str) -> None:
+        """Rich content carries its own colours, so redraw it to match."""
+        name = theme.removeprefix("datatui-")
+        if name not in PALETTES or not self.is_mounted:
             return
-        if screen_name not in SCREENS:
-            return
-
-        try:
-            self.pop_screen()
-        except Exception:
-            pass
-
-        self.push_screen(screen_name)
-        self._current_screen_name = screen_name
-
-    def action_refresh_data(self) -> None:
+        self.palette = get_palette(name)
         if self.analyzer is None:
             return
+        for view in self.query(View):
+            view.restyle()
+        self.query_one(Sidebar).refresh_items()
+        self.query_one(TopBar).show(self.file.name, self.info, None)
+        self._measure(self.analyzer)
 
-        current = self._current_screen_name
+    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+        for view in VIEWS:
+            yield SystemCommand(
+                f"Go to {view.LABEL}",
+                f"Open the {view.LABEL} view",
+                partial(self.show_view, view.KEY),
+            )
+        for name in PALETTES:
+            yield SystemCommand(
+                f"Use {name} colours", "Change the theme", partial(self.use_palette, name)
+            )
+        yield SystemCommand("Export report", "Save an HTML report", self.action_report)
+        yield SystemCommand("Reload", "Read the file again", self.action_reload)
+        yield SystemCommand("Keys", "List every key", self.action_help)
+        yield SystemCommand("Quit", "Leave DataTUI", self.action_quit)
+
+    def action_report(self) -> None:
+        if self.analyzer is None or self.info is None:
+            return
+        analyzer, info = self.analyzer, self.info
+
+        def save(path: Path | None) -> None:
+            if path:
+                self.notify(path.name, title="Writing the report", timeout=2, markup=False)
+                self._write_report(path, analyzer, info)
+
+        self.push_screen(
+            SaveScreen("Export report", Path(f"{self.file.stem}_report.html"), ("html",)), save
+        )
+
+    @work(thread=True, group="export")
+    def _write_report(self, path: Path, analyzer: DataAnalyzer, info: DatasetInfo) -> None:
+        from datatui.reports import write_report
+
         try:
-            self.pop_screen()
-        except Exception:
-            pass
+            write_report(path, analyzer, info, self.settings.bins)
+        except OSError as error:
+            title, message, severity = "The report was not saved", str(error), "error"
+        else:
+            title, message, severity = "Report saved", str(path), "information"
+        self.call_from_thread(self.notify, message, title=title, severity=severity, markup=False)
 
-        self.push_screen(current)
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        item_id = event.item.id
-        if item_id and item_id.startswith("nav-"):
-            screen_name = item_id[4:]
-            self.action_switch_screen(screen_name)
+# -- sidebar figures -------------------------------------------------------------------
+
+
+def _quality(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    score = analyzer.get_data_quality_score()["overall_score"]
+    analyzer.get_insights()
+    return Text(f"{score:.0f}", palette.rating(score))
+
+
+def _columns(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    return Text(f"{analyzer.total_columns:,}", palette.muted)
+
+
+def _missing(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    share = analyzer.analyze_missing()["overall_missing_percentage"]
+    return Text(fmt.percent(share), palette.severity(share, 5, 30) if share else palette.muted)
+
+
+def _outliers(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    count = analyzer.analyze_outliers(skip_multivariate=True)["summary"]["total_outlier_detections"]
+    return Text(fmt.axis(count), palette.warning if count else palette.muted)
+
+
+def _correlations(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    pairs = analyzer.analyze_correlations()["top_correlations"]
+    strong = sum(abs(pair.correlation) >= 0.5 for pair in pairs)
+    return Text(f"{strong:,}", palette.muted)
+
+
+def _distributions(analyzer: DataAnalyzer, palette: Palette) -> Text:
+    return Text(f"{len(analyzer.analyze_distributions()['distributions']):,}", palette.muted)
+
+
+_READOUTS = [
+    ("overview", _quality),
+    ("schema", _columns),
+    ("missing", _missing),
+    ("outliers", _outliers),
+    ("correlations", _correlations),
+    ("distributions", _distributions),
+]
