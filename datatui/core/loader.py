@@ -35,6 +35,7 @@ _FORMATS = {
     ".feather": "feather",
 }
 SUPPORTED_EXTENSIONS = frozenset(_FORMATS)
+SAMPLE_BYTES = 256 * 1024
 
 _UNNAMED = re.compile(r"^(|column_\d+|Unnamed: \d+|__UNNAMED__\d*)$")
 _DUPLICATED = re.compile(r"_duplicated_\d+$")
@@ -119,7 +120,7 @@ class DataLoader:
     def _detect_format(self, path: Path) -> str:
         suffix = path.suffix.lower()
         if suffix not in _FORMATS:
-            logger.warning("Unknown extension %r, reading %s as CSV", suffix, path.name)
+            self._notes.append(f"'{suffix or path.name}' is not a known format; read it as CSV")
         return _FORMATS.get(suffix, "csv")
 
     def _read(
@@ -173,6 +174,9 @@ class DataLoader:
         }
         options.pop("encoding", None)
         self._encoding = _detect_encoding(path)
+        if not self._encoding.startswith(("utf-16", "utf-32")) and _is_binary(path):
+            known = ", ".join(sorted(suffix[1:] for suffix in _FORMATS))
+            raise LoaderError(f"{path.name} is not a text file. Supported formats: {known}")
         if "separator" not in options:
             options["separator"] = (
                 "\t" if format == "tsv" else _sniff_delimiter(path, self._encoding)
@@ -275,9 +279,15 @@ def _is_utf8(path: Path) -> bool:
     return True
 
 
-def _detect_encoding(path: Path, sample_size: int = 256 * 1024) -> str:
+def _is_binary(path: Path) -> bool:
+    """Text never contains NUL, except in UTF-16 and UTF-32, which have a BOM."""
     with path.open("rb") as file:
-        sample = file.read(sample_size)
+        return b"\0" in file.read(SAMPLE_BYTES)
+
+
+def _detect_encoding(path: Path) -> str:
+    with path.open("rb") as file:
+        sample = file.read(SAMPLE_BYTES)
     if sample.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return "utf-16"
     if _is_utf8(path):

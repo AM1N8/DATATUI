@@ -167,3 +167,19 @@ def test_no_temporary_files_left_behind(tmp_path, monkeypatch):
     path.write_bytes("é,b\nà,2\n".encode("latin-1"))
     load(path)
     assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["photo.png", "renamed.csv"])
+def test_binary_files_are_refused_by_name(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(256)) * 4)
+    with pytest.raises(LoaderError, match=f"{name} is not a text file. Supported formats: .*csv"):
+        DataLoader().load(path)
+
+
+def test_unknown_extension_is_read_as_csv_with_a_note(tmp_path):
+    path = tmp_path / "table.dat"
+    path.write_text("a,b\n1,2\n")
+    loader = DataLoader()
+    assert loader.load(path).columns == ["a", "b"]
+    assert "'.dat' is not a known format" in loader.info.warnings[0]
