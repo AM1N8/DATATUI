@@ -1,17 +1,26 @@
-import polars as pl
-from typing import Dict, Any, List, Optional
+"""Schema detection: storage type, meaning and cardinality of each column."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-import re
+from typing import Any
 
+import polars as pl
 
-class DataType(Enum):
-    NUMERIC = "numeric"
-    CATEGORICAL = "categorical"
-    DATETIME = "datetime"
-    TEXT = "text"
-    BOOLEAN = "boolean"
-    UNKNOWN = "unknown"
+from .kinds import DataType, classify, classify_frame, count_unique
+
+__all__ = [
+    "Cardinality",
+    "ColumnSchema",
+    "DataType",
+    "SchemaDetector",
+    "SemanticType",
+    "detect_schema",
+    "get_schema_summary",
+]
 
 
 class SemanticType(Enum):
@@ -46,211 +55,173 @@ class ColumnSchema:
     null_count: int
     null_percentage: float
     memory_mb: float
-    sample_values: List[Any]
+    sample_values: list[Any]
+
+
+_NAME_TOKEN = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
+_EMAIL = re.compile(r"^[\w.%+-]+@[\w.-]+\.[a-zA-Z]{2,}$")
+_URL = re.compile(r"^(https?://|www\.)\S+$", re.IGNORECASE)
+_ZIPCODE = re.compile(r"^\d{5}(-\d{4})?$")
+_PHONE = re.compile(r"^\+?[\d\s().-]{7,}(\s?(x|ext\.?)\s?\d{1,6})?$", re.IGNORECASE)
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+# Share of sampled values that must match before a pattern is believed. A
+# matching column name lowers the bar, but never replaces the evidence.
+_PATTERN_THRESHOLD = 0.8
+_HINTED_THRESHOLD = 0.5
+
+
+def name_tokens(name: str) -> set[str]:
+    """Split ``Loan_ID`` or ``userId`` into words, so ``width`` never reads as an id."""
+    return {token.lower() for token in _NAME_TOKEN.findall(name)}
+
+
+def _is_phone(value: str) -> bool:
+    if _ISO_DATE.match(value) or not _PHONE.match(value):
+        return False
+    digits = sum(char.isdigit() for char in re.split(r"x|ext", value, flags=re.IGNORECASE)[0])
+    return 7 <= digits <= 15
+
+
+def _is_ip(value: str) -> bool:
+    parts = value.split(".")
+    return len(parts) == 4 and all(part.isdigit() and int(part) <= 255 for part in parts)
+
+
+_TEXT_RULES: list[tuple[SemanticType, set[str], Callable[[str], object]]] = [
+    (SemanticType.EMAIL, {"email", "mail"}, _EMAIL.match),
+    (SemanticType.URL, {"url", "link", "website", "site"}, _URL.match),
+    (SemanticType.IP_ADDRESS, {"ip"}, _is_ip),
+    (SemanticType.ZIPCODE, {"zip", "zipcode", "postal", "postcode"}, _ZIPCODE.match),
+    (SemanticType.PHONE, {"phone", "tel", "telephone", "mobile"}, _is_phone),
+]
+
+_ID_NAMES = {"id", "uuid", "guid"}
+_ZIP_NAMES = {"zip", "zipcode", "postcode"}
+_CURRENCY_NAMES = {
+    "price", "cost", "amount", "salary", "income", "revenue", "fare", "fee", "balance",
+}  # fmt: skip
+_PERCENT_NAMES = {"percent", "percentage", "pct", "rate"}
+_COORDINATE_NAMES = {"lat", "latitude", "lon", "lng", "longitude"}
 
 
 class SchemaDetector:
-    
-    CATEGORICAL_THRESHOLD = 0.05
     HIGH_CARDINALITY_THRESHOLD = 0.5
     MEDIUM_CARDINALITY_THRESHOLD = 0.1
-    
-    EMAIL_PATTERN = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
-    URL_PATTERN = re.compile(r'^https?://[^\s]+$')
-    PHONE_PATTERN = re.compile(r'^[\+]?[(]?[0-9]{1,4}[)]?[-\s\.]?[(]?[0-9]{1,4}[)]?[-\s\.]?[0-9]{1,9}$')
-    IP_PATTERN = re.compile(r'^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$')
-    ZIPCODE_PATTERN = re.compile(r'^\d{5}(-\d{4})?$')
-    COORDINATE_PATTERN = re.compile(r'^-?\d+\.\d+$')
-    
-    def __init__(self, df: pl.DataFrame):
+    PATTERN_SAMPLE = 200
+
+    def __init__(self, df: pl.DataFrame, kinds: dict[str, DataType] | None = None):
         self.df = df
         self.total_rows = len(df)
-    
-    def detect_schema(self) -> Dict[str, ColumnSchema]:
-        schema = {}
-        for col in self.df.columns:
-            schema[col] = self._analyze_column(col)
-        return schema
-    
+        self.kinds = kinds if kinds is not None else classify_frame(df)
+
+    def detect_schema(self) -> dict[str, ColumnSchema]:
+        return {name: self._analyze_column(name) for name in self.df.columns}
+
     def _analyze_column(self, column: str) -> ColumnSchema:
         series = self.df[column]
-        
-        dtype = str(series.dtype)
+        kind = self.kinds.get(column) or classify(series)
+        present = series.drop_nulls()
+        unique_count = count_unique(series)
         null_count = series.null_count()
-        null_percentage = (null_count / self.total_rows * 100) if self.total_rows > 0 else 0
-        
-        non_null_series = series.drop_nulls()
-        unique_count = non_null_series.n_unique()
-        
-        data_type = self._detect_data_type(series, dtype)
-        semantic_type = self._detect_semantic_type(non_null_series, column, data_type)
-        cardinality = self._detect_cardinality(unique_count, len(non_null_series))
-        
-        memory_mb = series.estimated_size() / (1024 * 1024)
-        
-        sample_values = self._get_sample_values(non_null_series, n=5)
-        
+        cardinality = self._detect_cardinality(unique_count, len(present))
+
         return ColumnSchema(
             column_name=column,
-            dtype=dtype,
-            data_type=data_type,
-            semantic_type=semantic_type,
+            dtype=str(series.dtype),
+            data_type=kind,
+            semantic_type=self._detect_semantic_type(present, column, kind, cardinality),
             unique_count=unique_count,
             cardinality=cardinality,
             null_count=null_count,
-            null_percentage=null_percentage,
-            memory_mb=memory_mb,
-            sample_values=sample_values
+            null_percentage=null_count / self.total_rows * 100 if self.total_rows else 0.0,
+            memory_mb=series.estimated_size() / (1024 * 1024),
+            sample_values=present.head(5).to_list(),
         )
-    
-    def _detect_data_type(self, series: pl.Series, dtype: str) -> DataType:
-        if 'Int' in dtype or 'UInt' in dtype or 'Float' in dtype:
-            return DataType.NUMERIC
-        elif 'Boolean' in dtype or 'Bool' in dtype:
-            return DataType.BOOLEAN
-        elif 'Date' in dtype or 'Datetime' in dtype or 'Time' in dtype:
-            return DataType.DATETIME
-        elif 'String' in dtype or 'Utf8' in dtype or 'Categorical' in dtype:
-            non_null = series.drop_nulls()
-            if len(non_null) == 0:
-                return DataType.TEXT
-            
-            unique_ratio = non_null.n_unique() / len(non_null)
-            
-            if unique_ratio <= self.CATEGORICAL_THRESHOLD:
-                return DataType.CATEGORICAL
-            else:
-                return DataType.TEXT
-        else:
-            return DataType.UNKNOWN
-    
+
     def _detect_semantic_type(
-        self, 
-        series: pl.Series, 
-        column_name: str, 
-        data_type: DataType
+        self,
+        present: pl.Series,
+        column: str,
+        kind: DataType,
+        cardinality: Cardinality,
     ) -> SemanticType:
-        if len(series) == 0:
+        if len(present) == 0:
             return SemanticType.NONE
-        
-        column_lower = column_name.lower()
-        
-        if data_type == DataType.NUMERIC:
-            if 'id' in column_lower or column_lower.endswith('_id'):
-                return SemanticType.ID
-            
-            if 'price' in column_lower or 'cost' in column_lower or 'amount' in column_lower:
-                return SemanticType.CURRENCY
-            
-            if 'percent' in column_lower or 'pct' in column_lower or 'rate' in column_lower:
-                return SemanticType.PERCENTAGE
-            
-            if 'lat' in column_lower or 'lon' in column_lower or 'lng' in column_lower:
-                return SemanticType.COORDINATE
-        
-        if data_type == DataType.TEXT or data_type == DataType.CATEGORICAL:
-            sample = series.head(min(100, len(series)))
-            sample_str = [str(x) for x in sample.to_list() if x is not None]
-            
-            if not sample_str:
-                return SemanticType.NONE
-            
-            if 'email' in column_lower:
-                return SemanticType.EMAIL
-            
-            if 'url' in column_lower or 'link' in column_lower or 'website' in column_lower:
-                return SemanticType.URL
-            
-            if 'phone' in column_lower or 'tel' in column_lower or 'mobile' in column_lower:
-                return SemanticType.PHONE
-            
-            if 'zip' in column_lower or 'postal' in column_lower:
-                return SemanticType.ZIPCODE
-            
-            if 'ip' in column_lower:
-                return SemanticType.IP_ADDRESS
-            
-            email_matches = sum(1 for x in sample_str if self.EMAIL_PATTERN.match(x))
-            if email_matches / len(sample_str) > 0.8:
-                return SemanticType.EMAIL
-            
-            url_matches = sum(1 for x in sample_str if self.URL_PATTERN.match(x))
-            if url_matches / len(sample_str) > 0.8:
-                return SemanticType.URL
-            
-            phone_matches = sum(1 for x in sample_str if self.PHONE_PATTERN.match(x))
-            if phone_matches / len(sample_str) > 0.8:
-                return SemanticType.PHONE
-            
-            ip_matches = sum(1 for x in sample_str if self.IP_PATTERN.match(x))
-            if ip_matches / len(sample_str) > 0.8:
-                return SemanticType.IP_ADDRESS
-            
-            zip_matches = sum(1 for x in sample_str if self.ZIPCODE_PATTERN.match(x))
-            if zip_matches / len(sample_str) > 0.8:
-                return SemanticType.ZIPCODE
-        
+        tokens = name_tokens(column)
+        if kind is DataType.NUMERIC:
+            return self._numeric_semantics(present, tokens)
+        if kind in (DataType.TEXT, DataType.CATEGORICAL):
+            return self._text_semantics(present, tokens, cardinality)
         return SemanticType.NONE
-    
+
+    def _numeric_semantics(self, present: pl.Series, tokens: set[str]) -> SemanticType:
+        if tokens & _ID_NAMES:
+            return SemanticType.ID
+        if tokens & _ZIP_NAMES:
+            return SemanticType.ZIPCODE
+        low, high = float(present.min()), float(present.max())
+        if tokens & _COORDINATE_NAMES and low >= -180 and high <= 180:
+            return SemanticType.COORDINATE
+        if tokens & _PERCENT_NAMES and low >= -100 and high <= 100:
+            return SemanticType.PERCENTAGE
+        if tokens & _CURRENCY_NAMES:
+            return SemanticType.CURRENCY
+        return SemanticType.NONE
+
+    def _text_semantics(
+        self, present: pl.Series, tokens: set[str], cardinality: Cardinality
+    ) -> SemanticType:
+        sample = [str(value).strip() for value in present.head(self.PATTERN_SAMPLE).to_list()]
+        for semantic, hints, matches in _TEXT_RULES:
+            share = sum(1 for value in sample if matches(value)) / len(sample)
+            if share > (_HINTED_THRESHOLD if tokens & hints else _PATTERN_THRESHOLD):
+                return semantic
+        if tokens & _ID_NAMES and cardinality in (Cardinality.UNIQUE, Cardinality.HIGH):
+            return SemanticType.ID
+        return SemanticType.NONE
+
     def _detect_cardinality(self, unique_count: int, total_count: int) -> Cardinality:
-        if total_count == 0:
+        if unique_count <= 1:
             return Cardinality.CONSTANT
-        
-        if unique_count == 1:
-            return Cardinality.CONSTANT
-        
         if unique_count == total_count:
             return Cardinality.UNIQUE
-        
-        unique_ratio = unique_count / total_count
-        
-        if unique_ratio > self.HIGH_CARDINALITY_THRESHOLD:
+        ratio = unique_count / total_count
+        if ratio > self.HIGH_CARDINALITY_THRESHOLD:
             return Cardinality.HIGH
-        elif unique_ratio > self.MEDIUM_CARDINALITY_THRESHOLD:
+        if ratio > self.MEDIUM_CARDINALITY_THRESHOLD:
             return Cardinality.MEDIUM
-        else:
-            return Cardinality.LOW
-    
-    def _get_sample_values(self, series: pl.Series, n: int = 5) -> List[Any]:
-        if len(series) == 0:
-            return []
-        
-        sample_size = min(n, len(series))
-        return series.head(sample_size).to_list()
-    
-    def get_schema_summary(self) -> Dict[str, Any]:
+        return Cardinality.LOW
+
+    def get_schema_summary(self) -> dict[str, Any]:
         schema = self.detect_schema()
-        
-        type_counts = {}
-        for col_schema in schema.values():
-            dt = col_schema.data_type.value
-            type_counts[dt] = type_counts.get(dt, 0) + 1
-        
-        total_memory = sum(col.memory_mb for col in schema.values())
-        
-        columns_with_nulls = sum(1 for col in schema.values() if col.null_count > 0)
-        
-        high_cardinality_cols = [
-            col.column_name for col in schema.values() 
-            if col.cardinality == Cardinality.HIGH or col.cardinality == Cardinality.UNIQUE
-        ]
-        
+        type_counts: dict[str, int] = {}
+        for column in schema.values():
+            type_counts[column.data_type.value] = type_counts.get(column.data_type.value, 0) + 1
+
         return {
-            'total_columns': len(schema),
-            'total_rows': self.total_rows,
-            'total_memory_mb': total_memory,
-            'type_distribution': type_counts,
-            'columns_with_nulls': columns_with_nulls,
-            'high_cardinality_columns': high_cardinality_cols,
-            'columns': schema
+            "total_columns": len(schema),
+            "total_rows": self.total_rows,
+            "total_memory_mb": sum(column.memory_mb for column in schema.values()),
+            "type_distribution": type_counts,
+            "columns_with_nulls": sum(1 for column in schema.values() if column.null_count),
+            "high_cardinality_columns": [
+                name
+                for name, column in schema.items()
+                if column.cardinality in (Cardinality.HIGH, Cardinality.UNIQUE)
+            ],
+            "constant_columns": [
+                name
+                for name, column in schema.items()
+                if column.cardinality is Cardinality.CONSTANT
+            ],
+            "columns": schema,
         }
 
 
-def detect_schema(df: pl.DataFrame) -> Dict[str, ColumnSchema]:
-    detector = SchemaDetector(df)
-    return detector.detect_schema()
+def detect_schema(df: pl.DataFrame) -> dict[str, ColumnSchema]:
+    return SchemaDetector(df).detect_schema()
 
 
-def get_schema_summary(df: pl.DataFrame) -> Dict[str, Any]:
-    detector = SchemaDetector(df)
-    return detector.get_schema_summary()
+def get_schema_summary(df: pl.DataFrame) -> dict[str, Any]:
+    return SchemaDetector(df).get_schema_summary()
