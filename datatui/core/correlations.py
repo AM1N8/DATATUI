@@ -1,9 +1,41 @@
-import polars as pl
-import numpy as np
-from typing import Dict, Any, List, Tuple, Optional
-from dataclasses import dataclass
-from scipy.stats import pearsonr, spearmanr, pointbiserialr
+"""Association between columns, using a measure suited to each pair of types.
+
+=====================  =====================================
+numeric and numeric    Pearson (linear), Spearman (monotonic)
+category and category  Cramér's V
+numeric and yes/no     point-biserial
+numeric and category   correlation ratio
+=====================  =====================================
+"""
+
+from __future__ import annotations
+
 import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+from itertools import combinations
+from typing import Any
+
+import numpy as np
+import polars as pl
+from scipy import stats
+
+from .kinds import DataType, classify_frame, columns_of_kind, count_unique
+
+__all__ = [
+    "METHODS",
+    "CorrelationAnalyzer",
+    "CorrelationPair",
+    "analyze_correlations",
+    "get_correlation_matrix",
+    "get_top_correlations",
+    "strength_label",
+]
+
+METHODS = ("pearson", "spearman", "cramers_v", "mixed")
+
+# Beyond this, a contingency table is mostly empty cells and says nothing useful.
+MAX_LEVELS = 100
 
 
 @dataclass
@@ -12,360 +44,206 @@ class CorrelationPair:
     column2: str
     correlation: float
     method: str
-    p_value: Optional[float] = None
+    p_value: float | None = None
+
+
+Pairs = dict[tuple[str, str], CorrelationPair]
+
+
+def strength_label(value: float) -> str:
+    magnitude = abs(value)
+    if magnitude >= 0.8:
+        return "very strong"
+    if magnitude >= 0.6:
+        return "strong"
+    if magnitude >= 0.4:
+        return "moderate"
+    if magnitude >= 0.2:
+        return "weak"
+    return "negligible"
 
 
 class CorrelationAnalyzer:
-    
-    def __init__(self, df: pl.DataFrame):
-        self.df = df
+    def __init__(self, df: pl.DataFrame, kinds: dict[str, DataType] | None = None):
         self.total_rows = len(df)
-    
-    def analyze_all(self) -> Dict[str, Any]:
-        numeric_cols = self._get_numeric_columns()
-        categorical_cols = self._get_categorical_columns()
-        
-        pearson_corr = self._calculate_pearson(numeric_cols)
-        spearman_corr = self._calculate_spearman(numeric_cols)
-        cramers_v = self._calculate_cramers_v(categorical_cols)
-        
-        mixed_corr = self._calculate_mixed_correlations(numeric_cols, categorical_cols)
-        
+        kinds = kinds if kinds is not None else classify_frame(df)
+        self.numeric_columns = columns_of_kind(kinds, DataType.NUMERIC)
+        self.categorical_columns = [
+            name
+            for name in columns_of_kind(kinds, DataType.CATEGORICAL, DataType.BOOLEAN)
+            if 2 <= count_unique(df[name]) <= MAX_LEVELS
+        ]
+        # Non-finite values become null, which every pairwise measure skips.
+        numeric = (pl.col(name).cast(pl.Float64) for name in self.numeric_columns)
+        self.df = df.select(
+            *(pl.when(column.is_finite()).then(column) for column in numeric),
+            *(pl.col(name).cast(pl.String) for name in self.categorical_columns),
+        )
+        self._cache: dict[str, Pairs] = {}
+
+    def pairs(self, method: str) -> Pairs:
+        """Return every pair for one of :data:`METHODS`, computed once."""
+        if method not in self._cache:
+            match method:
+                case "pearson" | "spearman":
+                    self._cache[method] = self._numeric_pairs(method)
+                case "cramers_v":
+                    found = (self._cramers_v(a, b) for a, b in self._category_pairs())
+                    self._cache[method] = _by_columns(found)
+                case "mixed":
+                    found = (
+                        self._numeric_by_category(number, category)
+                        for number in self.numeric_columns
+                        for category in self.categorical_columns
+                    )
+                    self._cache[method] = _by_columns(found)
+                case _:
+                    raise ValueError(f"Unknown correlation method: {method}")
+        return self._cache[method]
+
+    def _category_pairs(self) -> Iterable[tuple[str, str]]:
+        return combinations(self.categorical_columns, 2)
+
+    def analyze_all(self) -> dict[str, Any]:
         return {
-            'pearson': pearson_corr,
-            'spearman': spearman_corr,
-            'cramers_v': cramers_v,
-            'mixed': mixed_corr,
-            'numeric_columns': numeric_cols,
-            'categorical_columns': categorical_cols
+            **{method: self.pairs(method) for method in METHODS},
+            "numeric_columns": self.numeric_columns,
+            "categorical_columns": self.categorical_columns,
         }
-    
-    def _get_numeric_columns(self) -> List[str]:
-        numeric_cols = []
-        for col in self.df.columns:
-            dtype = str(self.df[col].dtype)
-            if any(t in dtype for t in ['Int', 'UInt', 'Float']):
-                numeric_cols.append(col)
-        return numeric_cols
-    
-    def _get_categorical_columns(self) -> List[str]:
-        categorical_cols = []
-        for col in self.df.columns:
-            dtype = str(self.df[col].dtype)
-            series = self.df[col].drop_nulls()
-            
-            if 'Categorical' in dtype or 'Utf8' in dtype or 'String' in dtype:
-                if len(series) > 0:
-                    unique_ratio = series.n_unique() / len(series)
-                    if unique_ratio <= 0.1:
-                        categorical_cols.append(col)
-        return categorical_cols
-    
-    def _calculate_pearson(self, columns: List[str]) -> Dict[Tuple[str, str], CorrelationPair]:
-        correlations = {}
-        
-        for i, col1 in enumerate(columns):
-            for col2 in columns[i+1:]:
-                corr_value, p_value = self._pearson_correlation(col1, col2)
-                
-                if corr_value is not None:
-                    correlations[(col1, col2)] = CorrelationPair(
-                        column1=col1,
-                        column2=col2,
-                        correlation=corr_value,
-                        method='pearson',
-                        p_value=p_value
-                    )
-        
-        return correlations
-    
-    def _calculate_spearman(self, columns: List[str]) -> Dict[Tuple[str, str], CorrelationPair]:
-        correlations = {}
-        
-        for i, col1 in enumerate(columns):
-            for col2 in columns[i+1:]:
-                corr_value, p_value = self._spearman_correlation(col1, col2)
-                
-                if corr_value is not None:
-                    correlations[(col1, col2)] = CorrelationPair(
-                        column1=col1,
-                        column2=col2,
-                        correlation=corr_value,
-                        method='spearman',
-                        p_value=p_value
-                    )
-        
-        return correlations
-    
-    def _calculate_cramers_v(self, columns: List[str]) -> Dict[Tuple[str, str], CorrelationPair]:
-        correlations = {}
-        
-        for i, col1 in enumerate(columns):
-            for col2 in columns[i+1:]:
-                corr_value = self._cramers_v(col1, col2)
-                
-                if corr_value is not None:
-                    correlations[(col1, col2)] = CorrelationPair(
-                        column1=col1,
-                        column2=col2,
-                        correlation=corr_value,
-                        method='cramers_v',
-                        p_value=None
-                    )
-        
-        return correlations
-    
-    def _calculate_mixed_correlations(
-        self, 
-        numeric_cols: List[str], 
-        categorical_cols: List[str]
-    ) -> Dict[Tuple[str, str], CorrelationPair]:
-        correlations = {}
-        
-        for num_col in numeric_cols:
-            for cat_col in categorical_cols:
-                if self._is_binary(cat_col):
-                    corr_value, p_value = self._point_biserial(num_col, cat_col)
-                    
-                    if corr_value is not None:
-                        correlations[(num_col, cat_col)] = CorrelationPair(
-                            column1=num_col,
-                            column2=cat_col,
-                            correlation=corr_value,
-                            method='point_biserial',
-                            p_value=p_value
-                        )
-        
-        return correlations
-    
-    def _pearson_correlation(self, col1: str, col2: str) -> Tuple[Optional[float], Optional[float]]:
-        try:
-            df_clean = self.df.select([col1, col2]).drop_nulls()
-            
-            if len(df_clean) < 2:
-                return None, None
-            
-            x = df_clean[col1].to_numpy().astype(float)
-            y = df_clean[col2].to_numpy().astype(float)
-            
-            if np.std(x) == 0 or np.std(y) == 0:
-                return None, None
-            
-            corr, p_value = pearsonr(x, y)
-            
-            if np.isnan(corr):
-                return None, None
-            
-            return float(corr), float(p_value)
-        except Exception:
-            return None, None
-    
-    def _spearman_correlation(self, col1: str, col2: str) -> Tuple[Optional[float], Optional[float]]:
-        try:
-            df_clean = self.df.select([col1, col2]).drop_nulls()
-            
-            if len(df_clean) < 2:
-                return None, None
-            
-            x = df_clean[col1].to_numpy().astype(float)
-            y = df_clean[col2].to_numpy().astype(float)
-            
-            if len(np.unique(x)) == 1 or len(np.unique(y)) == 1:
-                return None, None
-            
-            corr, p_value = spearmanr(x, y)
-            
-            if np.isnan(corr):
-                return None, None
-            
-            return float(corr), float(p_value)
-        except Exception:
-            return None, None
-    
-    def _cramers_v(self, col1: str, col2: str) -> Optional[float]:
-        try:
-            df_clean = self.df.select([col1, col2]).drop_nulls()
-            
-            if len(df_clean) < 2:
-                return None
-            
-            contingency_table = df_clean.group_by([col1, col2]).agg(pl.len().alias('count'))
-            
-            pivot = contingency_table.pivot(
-                values='count',
-                index=col1,
-                columns=col2,
-                aggregate_function='sum'
-            ).fill_null(0)
-            
-            observed = pivot.select(pl.all().exclude(col1)).to_numpy()
-            
-            if observed.size == 0:
-                return None
-            
-            chi2 = self._calculate_chi_square(observed)
-            n = observed.sum()
-            min_dim = min(observed.shape[0], observed.shape[1]) - 1
-            
-            if min_dim == 0 or n == 0:
-                return None
-            
-            cramers = math.sqrt(chi2 / (n * min_dim))
-            
-            return float(cramers)
-        except Exception:
+
+    def _numeric_pairs(self, method: str) -> Pairs:
+        names = list(combinations(self.numeric_columns, 2))
+        if not names:
+            return {}
+        # One query lets Polars run every pair in parallel.
+        row = self.df.select(
+            expression
+            for index, (a, b) in enumerate(names)
+            for expression in (
+                pl.corr(a, b, method=method).alias(f"r{index}"),
+                (pl.col(a).is_not_null() & pl.col(b).is_not_null()).sum().alias(f"n{index}"),
+            )
+        ).row(0)
+
+        found = []
+        for (a, b), value, count in zip(names, row[::2], row[1::2], strict=True):
+            if value is None or not math.isfinite(value):
+                continue
+            value = max(-1.0, min(1.0, float(value)))
+            found.append(CorrelationPair(a, b, value, method, _correlation_p_value(value, count)))
+        return _by_columns(found)
+
+    def _cramers_v(self, first: str, second: str) -> CorrelationPair | None:
+        observed = self._contingency(first, second)
+        smallest = min(observed.shape) - 1
+        if smallest < 1:
             return None
-    
-    def _calculate_chi_square(self, observed: np.ndarray) -> float:
-        row_sums = observed.sum(axis=1, keepdims=True)
-        col_sums = observed.sum(axis=0, keepdims=True)
         total = observed.sum()
-        
-        if total == 0:
-            return 0.0
-        
-        expected = (row_sums @ col_sums) / total
-        
-        expected = np.where(expected == 0, 1e-10, expected)
-        
-        chi2 = np.sum((observed - expected) ** 2 / expected)
-        
-        return float(chi2)
-    
-    def _is_binary(self, column: str) -> bool:
-        unique_count = self.df[column].drop_nulls().n_unique()
-        return unique_count == 2
-    
-    def _point_biserial(self, numeric_col: str, binary_col: str) -> Tuple[Optional[float], Optional[float]]:
-        try:
-            df_clean = self.df.select([numeric_col, binary_col]).drop_nulls()
-            
-            if len(df_clean) < 2:
-                return None, None
-            
-            x = df_clean[numeric_col].to_numpy().astype(float)
-            
-            y_series = df_clean[binary_col]
-            unique_vals = y_series.unique().to_list()
-            
-            if len(unique_vals) != 2:
-                return None, None
-            
-            y = (y_series == unique_vals[1]).to_numpy().astype(int)
-            
-            if np.std(x) == 0:
-                return None, None
-            
-            corr, p_value = pointbiserialr(y, x)
-            
-            if np.isnan(corr):
-                return None, None
-            
-            return float(corr), float(p_value)
-        except Exception:
-            return None, None
-    
-    def get_correlation_matrix(self, method: str = 'pearson') -> Dict[str, Any]:
-        numeric_cols = self._get_numeric_columns()
-        
-        if not numeric_cols:
-            return {'columns': [], 'matrix': []}
-        
-        n = len(numeric_cols)
-        matrix = np.eye(n)
-        
-        for i, col1 in enumerate(numeric_cols):
-            for j, col2 in enumerate(numeric_cols):
-                if i < j:
-                    if method == 'pearson':
-                        corr, _ = self._pearson_correlation(col1, col2)
-                    elif method == 'spearman':
-                        corr, _ = self._spearman_correlation(col1, col2)
-                    else:
-                        corr = None
-                    
-                    if corr is not None:
-                        matrix[i, j] = corr
-                        matrix[j, i] = corr
-        
-        return {
-            'columns': numeric_cols,
-            'matrix': matrix.tolist()
-        }
-    
-    def get_top_correlations(self, n: int = 10, min_correlation: float = 0.0) -> List[CorrelationPair]:
-        all_correlations = self.analyze_all()
-        
-        all_pairs = []
-        for corr_dict in [all_correlations['pearson'], all_correlations['spearman'], all_correlations['cramers_v'], all_correlations['mixed']]:
-            all_pairs.extend(corr_dict.values())
-        
-        filtered = [pair for pair in all_pairs if abs(pair.correlation) >= min_correlation]
-        
-        sorted_pairs = sorted(filtered, key=lambda x: abs(x.correlation), reverse=True)
-        
-        return sorted_pairs[:n]
+        expected = observed.sum(axis=1, keepdims=True) @ observed.sum(axis=0, keepdims=True) / total
+        chi2 = float(((observed - expected) ** 2 / expected).sum())
+        freedom = (observed.shape[0] - 1) * (observed.shape[1] - 1)
+        value = min(1.0, math.sqrt(chi2 / (total * smallest)))
+        return CorrelationPair(
+            first, second, value, "cramers_v", float(stats.chi2.sf(chi2, freedom))
+        )
+
+    def _contingency(self, first: str, second: str) -> np.ndarray:
+        counts = self.df.select(first, second).drop_nulls().group_by(first, second).len("__n")
+        if len(counts) == 0:
+            return np.zeros((0, 0))
+        table = counts.pivot(on=second, index=first, values="__n").fill_null(0)
+        return table.drop(first).to_numpy().astype(float)
+
+    def _numeric_by_category(self, number: str, category: str) -> CorrelationPair | None:
+        groups = (
+            self.df.select(number, category)
+            .drop_nulls()
+            .group_by(category)
+            .agg(
+                pl.len().alias("__n"),
+                pl.col(number).mean().alias("__mean"),
+                pl.col(number).var(ddof=0).alias("__var"),
+            )
+            .sort(category)
+        )
+        count, levels = int(groups["__n"].sum()), len(groups)
+        if levels < 2 or count <= levels:
+            return None
+        sizes, means = groups["__n"].to_numpy(), groups["__mean"].to_numpy()
+        between = float((sizes * (means - np.average(means, weights=sizes)) ** 2).sum())
+        within = float((sizes * groups["__var"].to_numpy()).sum())
+        if between + within <= 0:
+            return None
+        eta = math.sqrt(between / (between + within))
+
+        if levels == 2:
+            # With two groups the correlation ratio is |r|. The sign says which
+            # group is higher, taking the levels in alphabetical order.
+            value = math.copysign(eta, means[1] - means[0])
+            return CorrelationPair(
+                number, category, value, "point_biserial", _correlation_p_value(value, count)
+            )
+        if within == 0:
+            p_value = 0.0
+        else:
+            f_value = (between / (levels - 1)) / (within / (count - levels))
+            p_value = float(stats.f.sf(f_value, levels - 1, count - levels))
+        return CorrelationPair(number, category, eta, "correlation_ratio", p_value)
+
+    def get_correlation_matrix(self, method: str = "pearson") -> dict[str, Any]:
+        """Square matrix of a method; undefined cells, as for constants, are None."""
+        columns = self.categorical_columns if method == "cramers_v" else self.numeric_columns
+        pairs = self.pairs(method)
+
+        def cell(a: str, b: str) -> float | None:
+            if a == b:
+                return 1.0
+            pair = pairs.get((a, b)) or pairs.get((b, a))
+            return pair.correlation if pair else None
+
+        return {"columns": columns, "matrix": [[cell(a, b) for b in columns] for a in columns]}
+
+    def get_top_correlations(
+        self,
+        n: int = 10,
+        min_correlation: float = 0.0,
+        methods: Iterable[str] = METHODS,
+    ) -> list[CorrelationPair]:
+        """Strongest pairs, listing each pair once under its strongest measure."""
+        best: Pairs = {}
+        for method in methods:
+            for key, pair in self.pairs(method).items():
+                current = best.get(key)
+                if current is None or abs(pair.correlation) > abs(current.correlation):
+                    best[key] = pair
+        strong = [pair for pair in best.values() if abs(pair.correlation) >= min_correlation]
+        strong.sort(key=lambda pair: (-abs(pair.correlation), pair.column1, pair.column2))
+        return strong[:n]
 
 
-def analyze_correlations(df: pl.DataFrame) -> Dict[str, Any]:
-    analyzer = CorrelationAnalyzer(df)
-    return analyzer.analyze_all()
+def _by_columns(pairs: Iterable[CorrelationPair | None]) -> Pairs:
+    return {(pair.column1, pair.column2): pair for pair in pairs if pair is not None}
 
 
-def get_correlation_matrix(df: pl.DataFrame, method: str = 'pearson') -> Dict[str, Any]:
-    analyzer = CorrelationAnalyzer(df)
-    return analyzer.get_correlation_matrix(method=method)
+def _correlation_p_value(value: float, count: int) -> float | None:
+    """Two-sided p-value for r = 0, from the t distribution."""
+    if count < 3:
+        return None
+    if abs(value) >= 1.0:
+        return 0.0
+    statistic = value * math.sqrt((count - 2) / (1 - value**2))
+    return float(2 * stats.t.sf(abs(statistic), count - 2))
 
 
-def get_top_correlations(df: pl.DataFrame, n: int = 10, min_correlation: float = 0.5) -> List[CorrelationPair]:
-    analyzer = CorrelationAnalyzer(df)
-    return analyzer.get_top_correlations(n=n, min_correlation=min_correlation)
+def analyze_correlations(df: pl.DataFrame) -> dict[str, Any]:
+    return CorrelationAnalyzer(df).analyze_all()
 
 
-def get_correlation_for_columns(df: pl.DataFrame, col1: str, col2: str) -> Dict[str, Any]:
-    analyzer = CorrelationAnalyzer(df)
-    
-    if col1 not in df.columns or col2 not in df.columns:
-        return {'error': 'One or both columns not found'}
-    
-    dtype1 = str(df[col1].dtype)
-    dtype2 = str(df[col2].dtype)
-    
-    is_numeric1 = any(t in dtype1 for t in ['Int', 'UInt', 'Float'])
-    is_numeric2 = any(t in dtype2 for t in ['Int', 'UInt', 'Float'])
-    
-    result = {}
-    
-    if is_numeric1 and is_numeric2:
-        pearson, p_pearson = analyzer._pearson_correlation(col1, col2)
-        spearman, p_spearman = analyzer._spearman_correlation(col1, col2)
-        
-        result['pearson'] = {
-            'correlation': pearson,
-            'p_value': p_pearson
-        }
-        result['spearman'] = {
-            'correlation': spearman,
-            'p_value': p_spearman
-        }
-    elif not is_numeric1 and not is_numeric2:
-        cramers = analyzer._cramers_v(col1, col2)
-        result['cramers_v'] = {
-            'correlation': cramers
-        }
-    elif is_numeric1 and analyzer._is_binary(col2):
-        pb_corr, pb_p = analyzer._point_biserial(col1, col2)
-        result['point_biserial'] = {
-            'correlation': pb_corr,
-            'p_value': pb_p
-        }
-    elif is_numeric2 and analyzer._is_binary(col1):
-        pb_corr, pb_p = analyzer._point_biserial(col2, col1)
-        result['point_biserial'] = {
-            'correlation': pb_corr,
-            'p_value': pb_p
-        }
-    else:
-        result['error'] = 'No appropriate correlation method for these column types'
-    
-    return result
+def get_correlation_matrix(df: pl.DataFrame, method: str = "pearson") -> dict[str, Any]:
+    return CorrelationAnalyzer(df).get_correlation_matrix(method)
+
+
+def get_top_correlations(
+    df: pl.DataFrame, n: int = 10, min_correlation: float = 0.5
+) -> list[CorrelationPair]:
+    return CorrelationAnalyzer(df).get_top_correlations(n, min_correlation)
