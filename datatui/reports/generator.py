@@ -1,217 +1,207 @@
-from pathlib import Path
-from typing import Any, Dict, Optional, List
+"""Build the HTML report.
+
+The page has no external scripts, styles or fonts, so it opens offline and can
+be mailed around. Charts are plain HTML and SVG drawn by the template; this
+module only works out the numbers behind them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
 from datetime import datetime
-import json
+from pathlib import Path
+from typing import Any
 
-from jinja2 import Environment, FileSystemLoader
-import plotly.graph_objects as go
-import plotly.utils
+from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from datatui.core.analyzer import AnalysisResult
+from datatui import __version__
+from datatui import formatting as fmt
+from datatui.core.analyzer import DEFAULT_BINS, DataAnalyzer
+from datatui.core.correlations import METHOD_LABELS, strength_label, strength_text
+from datatui.core.distributions import DistributionInfo
+from datatui.core.kinds import DataType, columns_of_kind
 from datatui.core.loader import DatasetInfo
+from datatui.core.schema import SemanticType
+from datatui.palette import DARK, KIND_GLYPHS, LIGHT, Palette
 
-__all__ = ["generate_html_report"]
+__all__ = ["render_report", "write_report"]
 
-TEMPLATE_DIR = Path(__file__).parent / "templates"
+# Past these limits a report becomes slow to open and tedious to read. The page
+# says so whenever it leaves something out.
+MAX_CHARTS = 40
+MAX_MATRIX = 25
+MAX_PAIRS = 15
+SAMPLE_ROWS = 10
 
 
-def generate_html_report(
-    result: AnalysisResult,
-    quality: Dict[str, Any],
-    dataset_info: Optional[DatasetInfo] = None,
-) -> str:
-    # Ensure template directory exists
-    if not TEMPLATE_DIR.exists():
-        TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
-        # Create default template if missing
-        if not (TEMPLATE_DIR / "report.html").exists():
-            _create_default_template()
+def write_report(
+    path: Path, analyzer: DataAnalyzer, info: DatasetInfo, bins: int = DEFAULT_BINS
+) -> None:
+    html = render_report(analyzer, info, bins)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(html, encoding="utf-8")
 
-    env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)))
-    template = env.get_template("report.html")
 
-    # Generate charts
-    charts = {}
-    charts["missing"] = _generate_missing_chart(result.missing)
-    charts["correlations"] = _generate_correlation_heatmap(result.correlations)
-    charts["types"] = _generate_type_chart(result.schema)
+def render_report(analyzer: DataAnalyzer, info: DatasetInfo, bins: int = DEFAULT_BINS) -> str:
+    environment = Environment(
+        loader=PackageLoader("datatui.reports"),
+        autoescape=True,
+        undefined=StrictUndefined,
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    environment.filters.update(
+        number=fmt.number,
+        percent=fmt.percent,
+        signed=fmt.signed,
+        axis=fmt.axis,
+        label=fmt.label,
+        cell=_cell,
+        plural=fmt.plural,
+        p_value=fmt.p_value,
+    )
+    result = analyzer.analyze_all(bins=bins)
+    shapes = {
+        name: shape
+        for name, shape in result.distributions["distributions"].items()
+        if shape.histogram["counts"]
+    }
+    pairs = [p for p in result.correlations["top_correlations"] if abs(p.correlation) >= 0.1]
+    return environment.get_template("report.html").render(
+        version=__version__,
+        created=datetime.now().astimezone(),
+        info=info,
+        size=fmt.megabytes(info.file_size_mb),
+        result=result,
+        quality=_quality(result.quality),
+        glyphs={kind.value: glyph for kind, glyph in KIND_GLYPHS.items()},
+        columns=[
+            {
+                **asdict(column),
+                "kind": column.data_type.value,
+                "looks_like": ""
+                if column.semantic_type is SemanticType.NONE
+                else fmt.label(column.semantic_type.value),
+                "outliers": result.outliers["univariate"].get(name),
+            }
+            for name, column in result.schema["columns"].items()
+        ],
+        histograms=[_histogram(shape) for shape in list(shapes.values())[:MAX_CHARTS]],
+        hidden_histograms=max(0, len(shapes) - MAX_CHARTS),
+        categories=_categories(analyzer),
+        pairs=[
+            {
+                "pair": pair,
+                "value": strength_text(pair),
+                "strength": strength_label(pair.correlation),
+                "measure": METHOD_LABELS[pair.method],
+            }
+            for pair in pairs[:MAX_PAIRS]
+        ],
+        matrix=_matrix(result.correlations["correlation_matrix"]),
+        gaps=_gaps(analyzer),
+        sample=analyzer.df.head(SAMPLE_ROWS),
+        palettes={"light": LIGHT, "dark": DARK},
+        kind_colors=_kind_colors,
+    )
 
-    schema_rows = _build_schema_rows(result.schema)
-    missing_rows = _build_missing_rows(result.missing)
-    outlier_rows = _build_outlier_rows(result.outliers)
-    correlation_rows = _build_correlation_rows(result.correlations)
-    distribution_rows = _build_distribution_rows(result.distributions)
 
-    memory_mb = round(result.memory_mb, 2)
-    missing_pct = round(result.missing.get("overall_missing_percentage", 0), 2)
+def _cell(value: Any) -> str:
+    if value is None:
+        return fmt.MISSING
+    return fmt.number(value) if isinstance(value, float) else fmt.truncate(value, 60)
 
-    context = {
-        "dataset_name": result.dataset_name,
-        "total_rows": f"{result.total_rows:,}",
-        "total_columns": result.total_columns,
-        "memory_mb": memory_mb,
-        "quality_score": round(quality.get("overall_score", 0), 1),
-        "quality_rating": quality.get("quality_rating", "unknown"),
-        "missing_pct": missing_pct,
-        "schema_rows": schema_rows,
-        "missing_rows": missing_rows,
-        "outlier_rows": outlier_rows,
-        "correlation_rows": correlation_rows,
-        "distribution_rows": distribution_rows,
-        "generation_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "charts": charts,
-        "dataset_info": dataset_info,
+
+def _kind_colors(palette: Palette) -> dict[str, str]:
+    return {kind.value: palette.kind(kind) for kind in DataType}
+
+
+def _quality(quality: dict[str, Any]) -> dict[str, Any]:
+    score = quality["overall_score"]
+    parts = {
+        "Completeness": quality["completeness_score"],
+        "Uniqueness": quality["uniqueness_score"],
+        "Values within normal range": quality["outlier_score"],
+        "Schema": quality["schema_score"],
+    }
+    return {
+        "score": round(score),
+        "rating": quality["quality_rating"],
+        "level": _level(score),
+        "parts": [(name, value, _level(value)) for name, value in parts.items()],
     }
 
-    return template.render(**context)
+
+def _level(score: float) -> str:
+    if score >= 75:
+        return "good"
+    return "warning" if score >= 60 else "critical"
 
 
-def _generate_missing_chart(missing: Dict[str, Any]) -> str:
-    columns = missing.get("columns", {})
-    sorted_cols = sorted(
-        columns.items(),
-        key=lambda x: x[1].missing_percentage,
-        reverse=True,
-    )
-    # Top 20 columns with missing values
-    top_cols = [c for c in sorted_cols if c[1].missing_count > 0][:20]
-    
-    if not top_cols:
-        return ""
-
-    x = [c[0] for c in top_cols]
-    y = [c[1].missing_percentage for c in top_cols]
-
-    fig = go.Figure(data=[
-        go.Bar(name='Missing %', x=x, y=y, marker_color='rgb(255, 87, 87)')
-    ])
-    fig.update_layout(
-        title="Missing Values by Column (Top 20)",
-        yaxis_title="Percent Missing (%)",
-        template="plotly_white",
-        margin=dict(l=20, r=20, t=40, b=20),
-        height=350,
-    )
-    return json.dumps(fig.to_dict(), cls=plotly.utils.PlotlyJSONEncoder)
+def _histogram(shape: DistributionInfo) -> dict[str, Any]:
+    counts, edges = shape.histogram["counts"], shape.histogram["edges"]
+    top = max(counts, default=0) or 1
+    low, high = edges[0], edges[-1]
+    median = shape.quartiles["median"]
+    return {
+        "shape": shape,
+        "bars": [
+            {
+                "height": count / top * 100,
+                "title": f"{fmt.number(a)} to {fmt.number(b)}: {fmt.plural(count, 'row')}",
+            }
+            for count, a, b in zip(counts, edges, edges[1:], strict=False)
+        ],
+        "low": low,
+        "high": high,
+        "median": median,
+        "median_at": (median - low) / (high - low) * 100 if high > low else 50,
+    }
 
 
-def _generate_correlation_heatmap(correlations: Dict[str, Any]) -> str:
-    matrix_data = correlations.get("matrix", [])
-    columns = correlations.get("columns", [])
-    
-    if not matrix_data or not columns:
-        return ""
-
-    fig = go.Figure(data=go.Heatmap(
-        z=matrix_data,
-        x=columns,
-        y=columns,
-        colorscale='RdBu',
-        zmin=-1,
-        zmax=1,
-    ))
-    fig.update_layout(
-        title="Correlation Matrix",
-        template="plotly_white",
-        margin=dict(l=20, r=20, t=40, b=20),
-        height=500,
-    )
-    return json.dumps(fig.to_dict(), cls=plotly.utils.PlotlyJSONEncoder)
+def _categories(analyzer: DataAnalyzer) -> list[dict[str, Any]]:
+    names = columns_of_kind(analyzer.kinds, DataType.CATEGORICAL, DataType.BOOLEAN)
+    statistics = analyzer.analyze_statistics()["statistics"]
+    blocks = []
+    for name in names[:MAX_CHARTS]:
+        item = statistics[name]
+        values = item.top_values[:8]
+        if values:
+            top = values[0][1]
+            rows = [
+                {"value": value, "count": count, "share": share, "width": count / top * 100}
+                for value, count, share in values
+            ]
+            blocks.append({"name": name, "rows": rows, "hidden": item.unique_count - len(values)})
+    return blocks
 
 
-def _generate_type_chart(schema: Dict[str, Any]) -> str:
-    type_dist = schema.get("type_distribution", {})
-    if not type_dist:
-        return ""
-        
-    labels = list(type_dist.keys())
-    values = list(type_dist.values())
-    
-    fig = go.Figure(data=[go.Pie(labels=labels, values=values, hole=.3)])
-    fig.update_layout(
-        title="Column Types",
-        template="plotly_white",
-        margin=dict(l=20, r=20, t=40, b=20),
-        height=350,
-    )
-    return json.dumps(fig.to_dict(), cls=plotly.utils.PlotlyJSONEncoder)
+def _matrix(matrix: dict[str, Any]) -> dict[str, Any] | None:
+    names = matrix["columns"][:MAX_MATRIX]
+    if len(names) < 2:
+        return None
+    return {
+        "names": names,
+        "rows": [row[: len(names)] for row in matrix["matrix"][: len(names)]],
+        "hidden": len(matrix["columns"]) - len(names),
+    }
 
 
-def _build_schema_rows(schema: Dict[str, Any]):
-    rows = []
-    columns = schema.get("columns", {})
-    for col_name, col_schema in columns.items():
-        rows.append({
-            "name": col_schema.column_name if hasattr(col_schema, "column_name") else col_name,
-            "dtype": col_schema.dtype if hasattr(col_schema, "dtype") else str(col_schema.get("dtype", "")),
-            "data_type": col_schema.data_type.value if hasattr(col_schema, "data_type") else str(col_schema.get("data_type", "")),
-            "semantic_type": col_schema.semantic_type.value if hasattr(col_schema, "semantic_type") else str(col_schema.get("semantic_type", "")),
-            "unique_count": f"{col_schema.unique_count:,}" if hasattr(col_schema, "unique_count") else str(col_schema.get("unique_count", 0)),
-            "null_count": f"{col_schema.null_count:,}" if hasattr(col_schema, "null_count") else str(col_schema.get("null_count", 0)),
-            "null_pct": round(col_schema.null_percentage, 2) if hasattr(col_schema, "null_percentage") else round(col_schema.get("null_percentage", 0), 2),
-            "memory": f"{col_schema.memory_mb:.2f} MB" if hasattr(col_schema, "memory_mb") else "",
-        })
-    return rows
-
-
-def _build_missing_rows(missing: Dict[str, Any]):
-    rows = []
-    columns = missing.get("columns", {})
-    for col_name, col_info in columns.items():
-        rows.append({
-            "name": col_name,
-            "missing": f"{col_info.missing_count:,}" if hasattr(col_info, "missing_count") else str(col_info.get("missing_count", 0)),
-            "present": f"{col_info.present_count:,}" if hasattr(col_info, "present_count") else str(col_info.get("present_count", 0)),
-            "pct": round(col_info.missing_percentage, 2) if hasattr(col_info, "missing_percentage") else round(col_info.get("missing_percentage", 0), 2),
-        })
-    return sorted(rows, key=lambda x: x["pct"], reverse=True)
-
-
-def _build_outlier_rows(outliers: Dict[str, Any]):
-    rows = []
-    summary = outliers.get("summary", {})
-    by_column = summary.get("outliers_by_column", {})
-    for col_name, info in by_column.items():
-        rows.append({
-            "name": col_name,
-            "iqr": f"{info.iqr_outlier_count:,}" if hasattr(info, "iqr_outlier_count") else str(info.get("iqr_outlier_count", 0)),
-            "zscore": f"{info.zscore_outlier_count:,}" if hasattr(info, "zscore_outlier_count") else str(info.get("zscore_outlier_count", 0)),
-            "mad": f"{info.mad_outlier_count:,}" if hasattr(info, "mad_outlier_count") else str(info.get("mad_outlier_count", 0)),
-            "pct": round(info.outlier_percentage, 2) if hasattr(info, "outlier_percentage") else round(info.get("outlier_percentage", 0), 2),
-        })
-    return rows
-
-
-def _build_correlation_rows(correlations: Dict[str, Any]):
-    rows = []
-    top = correlations.get("top_correlations", [])
-    for pair in top[:20]:
-        corr_val = pair.get("correlation", 0)
-        rows.append({
-            "col1": pair.get("column1", ""),
-            "col2": pair.get("column2", ""),
-            "corr": round(corr_val, 4),
-            "abs_corr": round(abs(corr_val), 4),
-            "method": pair.get("method", ""),
-        })
-    return rows
-
-
-def _build_distribution_rows(distributions: Dict[str, Any]):
-    rows = []
-    dist_data = distributions.get("distributions", {})
-    for col_name, info in dist_data.items():
-        rows.append({
-            "name": col_name,
-            "dist_type": info.get("distribution_type", "unknown"),
-            "is_normal": "Yes" if info.get("is_normal", False) else "No",
-            "skewness": round(info.get("skewness", 0), 4),
-            "kurtosis": round(info.get("kurtosis", 0), 4),
-        })
-    return rows
-
-def _create_default_template():
-    # Simplest fallback
-    path = TEMPLATE_DIR / "report.html"
-    path.write_text("<html><body><h1>Data Report</h1><p>Please reinstall datatui properly.</p></body></html>")
-
+def _gaps(analyzer: DataAnalyzer) -> list[dict[str, Any]]:
+    """Columns with missing values, emptiest first, and where in the file they are."""
+    columns = analyzer.analyze_missing()["columns"].values()
+    affected = sorted((c for c in columns if c.missing_count), key=lambda c: -c.missing_count)
+    if not affected:
+        return []
+    shares = analyzer.missing_matrix(120)
+    return [
+        {
+            "name": column.column_name,
+            "count": column.missing_count,
+            "percent": column.missing_percentage,
+            # Keep a sliver of missing rows visible against none at all.
+            "slices": [0 if share == 0 else 0.25 + 0.75 * share for share in shares[name]],
+        }
+        for column in affected[:MAX_CHARTS]
+        for name in [column.column_name]
+    ]

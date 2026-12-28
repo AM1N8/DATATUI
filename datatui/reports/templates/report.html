@@ -1,473 +1,322 @@
-<!DOCTYPE html>
+<!doctype html>
+{% macro theme(p) %}
+  --background: {{ p.background }}; --surface: {{ p.surface }}; --panel: {{ p.panel }};
+  --line: {{ p.line }}; --text: {{ p.text }}; --muted: {{ p.muted }}; --primary: {{ p.primary }};
+  --good: {{ p.success }}; --warning: {{ p.warning }}; --critical: {{ p.error }};
+  --mark: {{ p.series[0] }}; --opposite: {{ p.series[1] }}; --neutral: {{ p.neutral }}; --ink: {{ p.ink }};
+  {% for kind, color in kind_colors(p).items() %}--kind-{{ kind }}: {{ color }}; {% endfor %}
+{% endmacro %}
+{% macro name(column, kind) %}
+<span class="glyph" style="color: var(--kind-{{ kind }})" title="{{ kind }}">{{ glyphs[kind] }}</span> {{ column if column.strip() else "(unnamed)" }}
+{% endmacro %}
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DataTUI Report - {{ dataset_name }}</title>
-    <!-- Bootstrap 5 CSS -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Plotly.js -->
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
-    <style>
-        body {
-            background-color: #f8f9fa;
-        }
-
-        .card {
-            margin-bottom: 20px;
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-            border: none;
-        }
-
-        .card-header {
-            background-color: #fff;
-            border-bottom: 1px solid #eee;
-            font-weight: 600;
-            color: #333;
-        }
-
-        .metric-value {
-            font-size: 1.5rem;
-            font-weight: bold;
-            color: #2c3e50;
-        }
-
-        .metric-label {
-            font-size: 0.875rem;
-            color: #7f8c8d;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .table-responsive {
-            max-height: 500px;
-            overflow-y: auto;
-        }
-
-        .badge-success {
-            background-color: #28a745;
-            color: white;
-            padding: 5px 10px;
-            border-radius: 4px;
-        }
-
-        .badge-warning {
-            background-color: #ffc107;
-            color: black;
-            padding: 5px 10px;
-            border-radius: 4px;
-        }
-
-        .badge-danger {
-            background-color: #dc3545;
-            color: white;
-            padding: 5px 10px;
-            border-radius: 4px;
-        }
-
-        .nav-tabs .nav-link {
-            color: #495057;
-        }
-
-        .nav-tabs .nav-link.active {
-            color: #0d6efd;
-            font-weight: 600;
-        }
-
-        footer {
-            margin-top: 40px;
-            padding: 20px;
-            background-color: #fff;
-            text-align: center;
-            color: #7f8c8d;
-            font-size: 0.9rem;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="DataTUI {{ version }}">
+<title>{{ result.dataset_name }} – data report</title>
+<style>
+:root { color-scheme: light; {{ theme(palettes.light) }} }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; {{ theme(palettes.dark) }} } }
+@media print { :root { color-scheme: light; {{ theme(palettes.light) }} } }
+* { box-sizing: border-box; }
+html { scroll-padding-top: 4rem; }
+body { margin: 0; background: var(--background); color: var(--text);
+       font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.page { max-width: 1180px; margin: 0 auto; padding: 0 1.5rem; }
+header { padding: 2.5rem 0 1.5rem; }
+.brand { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted); }
+.brand b { color: var(--primary); font-weight: 400; }
+h1 { font-size: 2.25rem; line-height: 1.15; letter-spacing: -.02em; margin: .5rem 0; text-wrap: balance;
+     overflow-wrap: anywhere; }
+h2 { font-size: 1.35rem; letter-spacing: -.01em; margin: 0 0 .25rem; }
+h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+p { margin: 0; }
+.muted, .note { color: var(--muted); }
+.note { margin: 0 0 1rem; max-width: 70ch; }
+nav { position: sticky; top: 0; z-index: 2; background: var(--background); border-bottom: 1px solid var(--line); }
+nav .page { display: flex; gap: 1.5rem; overflow-x: auto; white-space: nowrap; }
+nav a { color: var(--muted); text-decoration: none; padding: .75rem 0; }
+nav a:hover, nav a:focus-visible { color: var(--text); box-shadow: inset 0 -2px var(--primary); }
+section { padding: 2.5rem 0 0; }
+.panel { background: var(--surface); border-top: 2px solid var(--line); padding: 1rem 1.25rem; }
+.overview { display: grid; gap: 1.5rem; grid-template-columns: minmax(280px, 2fr) 3fr; align-items: start; }
+.score { font-size: 3.5rem; line-height: 1; font-weight: 650; letter-spacing: -.03em; }
+.score small { font-size: 1rem; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+.good { color: var(--good); } .warning { color: var(--warning); } .critical { color: var(--critical); }
+.meter { height: 8px; background: var(--neutral); }
+.meter i { display: block; height: 100%; min-width: 2px; background: var(--mark); }
+.parts { margin-top: 1.25rem; display: grid; gap: .75rem; }
+.parts div > span { display: flex; justify-content: space-between; font-size: .9rem; }
+.parts .meter.good i { background: var(--good); } .parts .meter.warning i { background: var(--warning); }
+.parts .meter.critical i { background: var(--critical); }
+.findings { list-style: none; margin: 0; padding: 0; }
+.findings li { display: grid; grid-template-columns: 1.5rem 1fr; padding: .6rem 0; border-top: 1px solid var(--line); }
+.findings li:first-child { border-top: 0; padding-top: 0; }
+.findings b { font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--muted); font-size: .85rem; white-space: nowrap; }
+th, td { padding: .45rem 1rem .45rem 0; }
+thead tr { border-bottom: 1px solid var(--line); }
+tbody tr + tr { border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
+td { white-space: nowrap; }
+td.wrap { white-space: normal; min-width: 12rem; overflow-wrap: anywhere; }
+.right { text-align: right; }
+th button { all: unset; cursor: pointer; }
+th button:hover { color: var(--text); }
+th button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+th[aria-sort=ascending] button::after { content: " ↑"; } th[aria-sort=descending] button::after { content: " ↓"; }
+.glyph { font-family: ui-monospace, Menlo, Consolas, monospace; display: inline-block; width: 1ch; text-align: center; }
+input[type=search] { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
+                     padding: .4rem .75rem; margin-bottom: .75rem; width: min(100%, 20rem); }
+input[type=search]:focus-visible { outline: 2px solid var(--primary); outline-offset: -1px; }
+.charts { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); }
+.bars { display: flex; align-items: flex-end; gap: 1px; height: 130px; margin-top: .75rem;
+        border-bottom: 1px solid var(--line); position: relative; }
+.bars span { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.bars span i { display: block; width: 100%; background: var(--mark); }
+.bars span:hover { background: var(--panel); }
+.bars > b { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); }
+.scale { display: flex; justify-content: space-between; font-size: .85rem; color: var(--muted);
+         font-variant-numeric: tabular-nums; }
+.facts { font-size: .9rem; color: var(--muted); margin-top: .5rem; }
+.counts { width: 100%; margin-top: .5rem; font-size: .92rem; }
+.counts td { padding: .2rem .75rem .2rem 0; white-space: normal; overflow-wrap: break-word; }
+.counts tbody tr + tr { border: 0; }
+.counts .bar { width: 34%; }
+.counts .right { white-space: nowrap; }
+.matrix { width: auto; font-size: .85rem; border-collapse: separate; border-spacing: 2px; }
+.matrix td, .matrix th { padding: .4rem .5rem; text-align: center; min-width: 3.6rem; }
+.matrix tbody tr + tr { border: 0; }
+.matrix tbody th { text-align: right; color: var(--text); }
+.gap { display: flex; height: 16px; background: var(--neutral); }
+.gap i { flex: 1; background: var(--opposite); }
+.gaps td:last-child { width: 60%; min-width: 260px; padding-right: 0; }
+footer { color: var(--muted); padding: 3rem 0 2rem; font-size: .9rem; }
+@media (max-width: 760px) { .overview { grid-template-columns: 1fr; } h1 { font-size: 1.7rem; } }
+@media print { nav, input[type=search] { display: none; } .panel, li, tr { break-inside: avoid; }
+               * { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
+</style>
 </head>
-
 <body>
-    <div class="container py-4">
-        <!-- Header -->
-        <div class="d-flex justify-content-between align-items-center mb-4">
-            <div>
-                <h1 class="h3 mb-1">Data Analysis Report</h1>
-                <p class="text-muted mb-0">Dataset: <strong>{{ dataset_name }}</strong></p>
-            </div>
-            <div class="text-end">
-                <small class="text-muted">Generated on {{ generation_time }}</small><br>
-                <span class="badge bg-primary">DataTUI</span>
-            </div>
-        </div>
+<header class="page">
+  <p class="brand"><b>▂▅█</b> DataTUI report</p>
+  <h1>{{ info.file_path.name }}</h1>
+  <p class="muted">{{ info.rows | plural("row") }}, {{ info.columns | plural("column") }}, {{ size }}.
+    Analysed {{ created.strftime("%d %B %Y at %H:%M") }}.</p>
+</header>
 
-        <!-- Key Metrics -->
-        <div class="row mb-4">
-            <div class="col-md-3">
-                <div class="card p-3 text-center">
-                    <div class="metric-value">{{ total_rows }}</div>
-                    <div class="metric-label">Rows</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card p-3 text-center">
-                    <div class="metric-value">{{ total_columns }}</div>
-                    <div class="metric-label">Columns</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card p-3 text-center">
-                    <div class="metric-value"
-                        style="color: {% if quality_score >= 90 %}#28a745{% elif quality_score >= 70 %}#ffc107{% else %}#dc3545{% endif %}">
-                        {{ quality_score }}/100
-                    </div>
-                    <div class="metric-label">Quality Score ({{ quality_rating }})</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="card p-3 text-center">
-                    <div class="metric-value">{{ missing_pct }}%</div>
-                    <div class="metric-label">Missing Values</div>
-                </div>
-            </div>
-        </div>
+<nav><div class="page">
+  <a href="#overview">Overview</a>
+  <a href="#columns">Columns</a>
+  {% if gaps %}<a href="#missing">Missing values</a>{% endif %}
+  {% if histograms %}<a href="#distributions">Distributions</a>{% endif %}
+  {% if categories %}<a href="#categories">Categories</a>{% endif %}
+  {% if pairs or matrix %}<a href="#relationships">Relationships</a>{% endif %}
+  {% if sample.height %}<a href="#rows">First rows</a>{% endif %}
+</div></nav>
 
-        <!-- Navigation Tabs -->
-        <ul class="nav nav-tabs mb-4" id="reportTabs" role="tablist">
-            <li class="nav-item" role="presentation">
-                <button class="nav-link active" id="overview-tab" data-bs-toggle="tab" data-bs-target="#overview"
-                    type="button" role="tab">Overview & Schema</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="distributions-tab" data-bs-toggle="tab" data-bs-target="#distributions"
-                    type="button" role="tab">Distributions</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="correlations-tab" data-bs-toggle="tab" data-bs-target="#correlations"
-                    type="button" role="tab">Correlations</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="missing-tab" data-bs-toggle="tab" data-bs-target="#missing" type="button"
-                    role="tab">Missing Values</button>
-            </li>
-            <li class="nav-item" role="presentation">
-                <button class="nav-link" id="outliers-tab" data-bs-toggle="tab" data-bs-target="#outliers" type="button"
-                    role="tab">Outliers</button>
-            </li>
-        </ul>
-
-        <!-- Tab Content -->
-        <div class="tab-content" id="reportTabsContent">
-
-            <!-- Overview Tab -->
-            <div class="tab-pane fade show active" id="overview" role="tabpanel">
-                <div class="row">
-                    <div class="col-md-6">
-                        <div class="card">
-                            <div class="card-header">Dataset Information</div>
-                            <div class="card-body">
-                                <table class="table table-sm">
-                                    <tbody>
-                                        <tr>
-                                            <td>File Format</td>
-                                            <td>{{ dataset_info.format|default('N/A')|upper }}</td>
-                                        </tr>
-                                        <tr>
-                                            <td>File Size</td>
-                                            <td>{{ memory_mb }} MB</td>
-                                        </tr>
-                                        <tr>
-                                            <td>Total Cells</td>
-                                            <td>{{ (dataset_info.rows * dataset_info.columns)|default(0) }}</td>
-                                        </tr>
-                                        <tr>
-                                            <td>Load Time</td>
-                                            <td>{{ dataset_info.load_time_seconds|default(0) }} seconds</td>
-                                        </tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="col-md-6">
-                        <div class="card">
-                            <div class="card-header">Column Types</div>
-                            <div class="card-body">
-                                <div id="chart-types" style="height: 250px;"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="card mt-4">
-                    <div class="card-header">Schema Detail</div>
-                    <div class="card-body p-0">
-                        <div class="table-responsive">
-                            <table class="table table-striped table-hover mb-0">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>Column</th>
-                                        <th>Data Type</th>
-                                        <th>Semantic Type</th>
-                                        <th>Unique</th>
-                                        <th>Nulls</th>
-                                        <th>Null %</th>
-                                        <th>Memory</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {% for row in schema_rows %}
-                                    <tr>
-                                        <td><strong>{{ row.name }}</strong></td>
-                                        <td><span class="badge bg-light text-dark border">{{ row.data_type }}</span>
-                                        </td>
-                                        <td>{{ row.semantic_type }}</td>
-                                        <td>{{ row.unique_count }}</td>
-                                        <td>{{ row.null_count }}</td>
-                                        <td>
-                                            {% if row.null_pct > 0 %}
-                                            <div class="progress"
-                                                style="height: 6px; width: 60px; display: inline-flex;">
-                                                <div class="progress-bar bg-warning" role="progressbar"
-                                                    style="width: {{ row.null_pct }}%"></div>
-                                            </div>
-                                            <small class="ms-1">{{ row.null_pct }}%</small>
-                                            {% else %}
-                                            <span class="text-success small">0%</span>
-                                            {% endif %}
-                                        </td>
-                                        <td>{{ row.memory }}</td>
-                                    </tr>
-                                    {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Distributions Tab -->
-            <div class="tab-pane fade" id="distributions" role="tabpanel">
-                <div class="alert alert-info py-2">
-                    <small>Showing summary statistics and distribution characteristics for all numeric columns.</small>
-                </div>
-                <div class="card">
-                    <div class="card-body p-0">
-                        <div class="table-responsive">
-                            <table class="table table-striped table-hover mb-0">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>Column</th>
-                                        <th>Distribution Type</th>
-                                        <th>Normal?</th>
-                                        <th>Skewness</th>
-                                        <th>Kurtosis</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {% for row in distribution_rows %}
-                                    <tr>
-                                        <td><strong>{{ row.name }}</strong></td>
-                                        <td>{{ row.dist_type }}</td>
-                                        <td>
-                                            {% if row.is_normal == "Yes" %}
-                                            <span class="badge bg-success">Yes</span>
-                                            {% else %}
-                                            <span class="badge bg-secondary">No</span>
-                                            {% endif %}
-                                        </td>
-                                        <td
-                                            class="{% if row.skewness|abs > 1 %}text-danger fw-bold{% elif row.skewness|abs > 0.5 %}text-warning{% endif %}">
-                                            {{ row.skewness }}
-                                        </td>
-                                        <td>{{ row.kurtosis }}</td>
-                                    </tr>
-                                    {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Correlations Tab -->
-            <div class="tab-pane fade" id="correlations" role="tabpanel">
-                <div class="row">
-                    <div class="col-lg-8">
-                        <div class="card">
-                            <div class="card-header">Correlation Matrix</div>
-                            <div class="card-body">
-                                <div id="chart-correlations" style="height: 500px;"></div>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="col-lg-4">
-                        <div class="card">
-                            <div class="card-header">Top Correlations</div>
-                            <div class="card-body p-0">
-                                <div class="table-responsive" style="max-height: 500px;">
-                                    <table class="table table-sm table-striped mb-0">
-                                        <thead>
-                                            <tr>
-                                                <th>Pair</th>
-                                                <th class="text-end">Corr</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {% for row in correlation_rows %}
-                                            <tr>
-                                                <td>
-                                                    <small class="d-block text-truncate" style="max-width: 150px;"
-                                                        title="{{ row.col1 }}">{{ row.col1 }}</small>
-                                                    <small class="d-block text-truncate" style="max-width: 150px;"
-                                                        title="{{ row.col2 }}">{{ row.col2 }}</small>
-                                                </td>
-                                                <td class="text-end align-middle">
-                                                    <span
-                                                        class="badge {% if row.abs_corr > 0.7 %}bg-danger{% elif row.abs_corr > 0.4 %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
-                                                        {{ row.corr }}
-                                                    </span>
-                                                </td>
-                                            </tr>
-                                            {% endfor %}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Missing Tab -->
-            <div class="tab-pane fade" id="missing" role="tabpanel">
-                <div class="row mb-4">
-                    <div class="col-md-12">
-                        <div class="card">
-                            <div class="card-header">Missing Values by Column</div>
-                            <div class="card-body">
-                                <div id="chart-missing" style="height: 400px;"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="card">
-                    <div class="card-header">Detailed Missing Analysis</div>
-                    <div class="card-body p-0">
-                        <div class="table-responsive">
-                            <table class="table table-striped mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>Column</th>
-                                        <th>Missing Count</th>
-                                        <th>Present Count</th>
-                                        <th>Missing %</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {% for row in missing_rows %}
-                                    <tr>
-                                        <td>{{ row.name }}</td>
-                                        <td>{{ row.missing }}</td>
-                                        <td>{{ row.present }}</td>
-                                        <td>
-                                            <div class="d-flex align-items-center">
-                                                <div class="progress flex-grow-1" style="height: 10px;">
-                                                    <div class="progress-bar bg-danger" role="progressbar"
-                                                        style="width: {{ row.pct }}%"></div>
-                                                </div>
-                                                <span class="ms-2 fw-bold">{{ row.pct }}%</span>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                    {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Outliers Tab -->
-            <div class="tab-pane fade" id="outliers" role="tabpanel">
-                <div class="card">
-                    <div class="card-header">Outlier Detection</div>
-                    <div class="card-body p-0">
-                        <div class="table-responsive">
-                            <table class="table table-striped mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>Column</th>
-                                        <th>IQR Outliers</th>
-                                        <th>Z-Score Outliers</th>
-                                        <th>MAD Outliers</th>
-                                        <th>Total %</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {% for row in outlier_rows %}
-                                    <tr>
-                                        <td>{{ row.name }}</td>
-                                        <td>{{ row.iqr }}</td>
-                                        <td>{{ row.zscore }}</td>
-                                        <td>{{ row.mad }}</td>
-                                        <td>
-                                            {% if row.pct > 5 %}
-                                            <span class="badge bg-danger">{{ row.pct }}%</span>
-                                            {% elif row.pct > 1 %}
-                                            <span class="badge bg-warning text-dark">{{ row.pct }}%</span>
-                                            {% else %}
-                                            <span class="badge bg-success">{{ row.pct }}%</span>
-                                            {% endif %}
-                                        </td>
-                                    </tr>
-                                    {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-        </div>
-
-        <footer>
-            <p>Generated by DataTUI &copy; {{ generation_time[:4] }}</p>
-        </footer>
+<main class="page">
+<section id="overview">
+  <div class="overview">
+    <div class="panel">
+      <h2>Quality</h2>
+      <p class="score">{{ quality.score }}<small> / 100</small>
+        <small class="{{ quality.level }}">{{ quality.rating }}</small></p>
+      <div class="parts">
+      {% for part, value, level in quality.parts %}
+        <div><span><span>{{ part }}</span><span>{{ value | round | int }}</span></span>
+          <div class="meter {{ level }}"><i style="width: {{ value }}%"></i></div></div>
+      {% endfor %}
+      </div>
     </div>
+    <div class="panel">
+      <h2>Findings</h2>
+      {% if result.insights %}
+      <ul class="findings">
+      {% for finding in result.insights %}
+        {% set mark, level = [("✗", "critical"), ("!", "warning"), ("·", "muted")][finding.severity.value] %}
+        <li><span class="{{ level }}" aria-hidden="true">{{ mark }}</span>
+          <div><b>{{ finding.title }}</b><p class="muted">{{ finding.detail }}</p></div></li>
+      {% endfor %}
+      </ul>
+      {% else %}
+      <p class="muted">Nothing unusual stands out.</p>
+      {% endif %}
+    </div>
+  </div>
+</section>
 
-    <!-- Bootstrap Bundle with Popper -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<section id="columns">
+  <h2>Columns</h2>
+  <p class="note">Select a heading to sort.</p>
+  <input type="search" id="filter" placeholder="Filter columns" aria-label="Filter columns">
+  <div class="panel scroll">
+  <table id="column-table">
+    <thead><tr>
+      <th><button>Column</button></th><th><button>Stored as</button></th><th><button>Looks like</button></th>
+      <th class="right"><button>Unique</button></th><th class="right"><button>Missing</button></th>
+      <th class="right"><button>Outliers</button></th><th>Examples</th>
+    </tr></thead>
+    <tbody>
+    {% for column in columns %}
+      <tr>
+        <td data-sort="{{ column.column_name }}">{{ name(column.column_name, column.kind) }}</td>
+        <td class="muted">{{ column.dtype }}</td>
+        <td>{{ column.looks_like }}</td>
+        <td class="right" data-sort="{{ column.unique_count }}">{{ "{:,}".format(column.unique_count) }}</td>
+        <td class="right" data-sort="{{ column.null_percentage }}">{{ column.null_percentage | percent }}</td>
+        <td class="right" data-sort="{{ column.outliers.outlier_percentage if column.outliers else -1 }}">
+          {{- column.outliers.outlier_percentage | percent if column.outliers else "–" }}</td>
+        <td class="wrap muted">{% for value in column.sample_values[:3] %}{{ value | cell }}{{ ", " if not loop.last }}{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 
-    <!-- Render Charts -->
-    <script>
-        // Data from Python
-        const chartsData = {
-            types: {{ charts.types | safe }},
-        correlations: { { charts.correlations | safe } },
-        missing: { { charts.missing | safe } }
-        };
+{% if gaps %}
+<section id="missing">
+  <h2>Missing values</h2>
+  <p class="note">{{ result.missing.total_missing_values | plural("empty cell") }}.
+    {{ result.missing.complete_rows_percentage | percent }} of rows are complete.
+    Each strip runs from the first row of the file to the last, coloured where values are missing.</p>
+  <div class="panel scroll">
+  <table class="gaps">
+    <thead><tr><th>Column</th><th class="right">Missing</th><th class="right">Share</th><th>Position in the file</th></tr></thead>
+    <tbody>
+    {% for gap in gaps %}
+      <tr><td>{{ gap.name }}</td><td class="right">{{ "{:,}".format(gap.count) }}</td>
+        <td class="right">{{ gap.percent | percent }}</td>
+        <td><div class="gap">{% for share in gap.slices %}<i style="opacity: {{ share | round(2) }}"></i>{% endfor %}</div></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
 
-        // Render Types Chart
-        if (chartsData.types) {
-            Plotly.newPlot('chart-types', chartsData.types.data, chartsData.types.layout, { responsive: true, displayModeBar: false });
-        } else {
-            document.getElementById('chart-types').innerHTML = '<div class="text-center p-4 text-muted">No data available</div>';
-        }
+{% if histograms %}
+<section id="distributions">
+  <h2>Distributions</h2>
+  <p class="note">The vertical line marks the median. Point at a bar for its range and count.
+    {% if hidden_histograms %}{{ hidden_histograms | plural("more column") }} not shown.{% endif %}</p>
+  <div class="charts">
+  {% for chart in histograms %}
+    <div class="panel">
+      <h3>{{ chart.shape.column_name | label }}</h3>
+      <div class="bars" role="img" aria-label="Histogram, median {{ chart.median | number }}">
+        {% for bar in chart.bars %}<span title="{{ bar.title }}"><i style="height: {{ bar.height | round(2) }}%{{ "; min-height: 1px" if bar.height }}"></i></span>{% endfor %}
+        <b style="left: {{ chart.median_at | round(2) }}%"></b>
+      </div>
+      <div class="scale"><span>{{ chart.low | axis }}</span><span>median {{ chart.median | number }}</span><span>{{ chart.high | axis }}</span></div>
+      <p class="facts">{{ chart.shape.distribution_type | label | capitalize }}, skewness {{ chart.shape.skewness | number }}</p>
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
 
-        // Render Correlations Chart
-        if (chartsData.correlations) {
-            Plotly.newPlot('chart-correlations', chartsData.correlations.data, chartsData.correlations.layout, { responsive: true });
-        } else {
-            document.getElementById('chart-correlations').innerHTML = '<div class="text-center p-4 text-muted">No numeric data available</div>';
-        }
+{% if categories %}
+<section id="categories">
+  <h2>Categories</h2>
+  <p class="note">The most common values of each column.</p>
+  <div class="charts">
+  {% for block in categories %}
+    <div class="panel">
+      <h3>{{ block.name | label }}</h3>
+      <table class="counts"><tbody>
+      {% for row in block.rows %}
+        <tr><td>{{ row.value | cell }}</td><td class="bar"><div class="meter" style="background: none"><i style="width: {{ row.width | round(2) }}%"></i></div></td>
+          <td class="right">{{ "{:,}".format(row.count) }}</td><td class="right muted">{{ row.share | percent }}</td></tr>
+      {% endfor %}
+      </tbody></table>
+      {% if block.hidden > 0 %}<p class="facts">{{ block.hidden | plural("more value") }}</p>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
 
-        // Render Missing Chart
-        if (chartsData.missing) {
-            Plotly.newPlot('chart-missing', chartsData.missing.data, chartsData.missing.layout, { responsive: true });
-        } else {
-            document.getElementById('chart-missing').innerHTML = '<div class="text-center p-4 text-success">No missing values found!</div>';
-        }
-    </script>
+{% if pairs or matrix %}
+<section id="relationships">
+  <h2>Relationships</h2>
+  {% if pairs %}
+  <p class="note">The strongest pairs, each measured in the way that suits its types.</p>
+  <div class="panel scroll">
+  <table>
+    <thead><tr><th>Columns</th><th></th><th class="right">Strength</th><th></th><th>Measure</th><th class="right">p-value</th></tr></thead>
+    <tbody>
+    {% for item in pairs %}
+      <tr><td>{{ item.pair.column1 }}</td><td>{{ item.pair.column2 }}</td><td class="right">{{ item.value }}</td>
+        <td class="muted">{{ item.strength }}</td><td class="muted">{{ item.measure }}</td><td class="right muted">{{ item.pair.p_value | p_value }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% if matrix %}
+  <p class="note" style="margin-top: 1.5rem">Pearson correlation. Blue pairs rise together, orange pairs move in opposite directions.
+    {% if matrix.hidden %}{{ matrix.hidden | plural("more column") }} not shown.{% endif %}</p>
+  <div class="panel scroll">
+  <table class="matrix">
+    <thead><tr><th></th>{% for column in matrix.names %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for row in matrix.rows %}
+      {% set outer = loop.index0 %}
+      <tr><th scope="row">{{ matrix.names[outer] }}</th>
+      {% for value in row %}
+        {% if loop.index0 == outer %}<td></td>
+        {% elif value is none %}<td class="muted" title="Not defined">–</td>
+        {% else %}<td title="{{ matrix.names[outer] }} and {{ matrix.names[loop.index0] }}" style="background: color-mix(in srgb, var(--{{ "mark" if value >= 0 else "opposite" }}) {{ (value | abs * 100) | round(1) }}%, var(--neutral)); color: {{ "#fff" if value | abs > 0.5 else "var(--ink)" }}">{{ value | signed }}</td>
+        {% endif %}
+      {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if sample.height %}
+<section id="rows">
+  <h2>First rows</h2>
+  <div class="panel scroll">
+  <table>
+    <thead><tr>{% for column in columns %}<th>{{ name(column.column_name, column.kind) }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for row in sample.iter_rows() %}
+      <tr>{% for value in row %}<td class="{{ "right" if columns[loop.index0].kind == "numeric" }}">{{ value | cell }}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+</main>
+
+<footer class="page">Made with DataTUI {{ version }}. The analysis took {{ "%.1f" | format(result.analysis_time_seconds) }} seconds.</footer>
+
+<script>
+const table = document.getElementById("column-table"), body = table.tBodies[0];
+document.getElementById("filter").addEventListener("input", (event) => {
+  const query = event.target.value.toLowerCase();
+  for (const row of body.rows) row.hidden = !row.cells[0].textContent.toLowerCase().includes(query);
+});
+table.querySelectorAll("th button").forEach((button) => button.addEventListener("click", () => {
+  const heading = button.parentElement, index = heading.cellIndex;
+  const down = heading.getAttribute("aria-sort") === "ascending";
+  table.querySelectorAll("th").forEach((other) => other.removeAttribute("aria-sort"));
+  heading.setAttribute("aria-sort", down ? "descending" : "ascending");
+  const key = (row) => row.cells[index].dataset.sort ?? row.cells[index].textContent.trim();
+  const order = new Intl.Collator(undefined, { numeric: false });
+  const compare = (a, b) => heading.classList.contains("right") ? a - b : order.compare(a, b);
+  body.append(...[...body.rows].sort((a, b) => compare(key(a), key(b)) * (down ? -1 : 1)));
+}));
+</script>
 </body>
-
 </html>

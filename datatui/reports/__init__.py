@@ -1,3 +1,5 @@
-from datatui.reports.generator import generate_html_report
+"""Self-contained HTML reports."""
 
-__all__ = ["generate_html_report"]
+from datatui.reports.generator import render_report, write_report
+
+__all__ = ["render_report", "write_report"]
