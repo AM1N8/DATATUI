@@ -110,9 +110,9 @@ def inspect(
     quiet: Quiet = False,
 ) -> None:
     """Show the size, quality and first rows of a file."""
-    from datatui.cli import render
 
     session = _open(file, json_output, quiet)
+    render = session.render
     analyzer = session.analyzer
     score, findings = None, []
     if not no_quality:
@@ -147,9 +147,9 @@ def schema(
     quiet: Quiet = False,
 ) -> None:
     """List columns with their types, uniqueness and gaps."""
-    from datatui.cli import render
 
     session = _open(file, json_output, quiet)
+    render = session.render
     name = session.column(column) if column is not None else None
     summary = session.analyzer.analyze_schema()
     columns = [summary["columns"][name]] if name is not None else [*summary["columns"].values()]
@@ -187,10 +187,10 @@ def analyze(
     quiet: Quiet = False,
 ) -> None:
     """Run every analysis and summarise it."""
-    from datatui.cli import render
     from datatui.cli.session import fail
 
     session = _open(file, json_output, quiet)
+    render = session.render
     if columns is not None:
         session.restrict(columns)
     with session.status("Analysing"):
@@ -258,7 +258,6 @@ def stats(
     quiet: Quiet = False,
 ) -> None:
     """Summarise the values of each column."""
-    from datatui.cli import render
     from datatui.cli.session import fail
     from datatui.core.statistics import CategoricalStats, NumericStats
     from datatui.palette import TERMINAL
@@ -267,6 +266,7 @@ def stats(
     if numeric_only and categorical_only:
         fail("Choose either --numeric-only or --categorical-only", code=2)
     session = _open(file, json_output, quiet)
+    render = session.render
     name = session.column(column) if column is not None else None
     results = session.analyzer.analyze_statistics()["statistics"]
     if name is not None:
@@ -329,11 +329,11 @@ def missing(
 ) -> None:
     """Find gaps, where they are and what goes missing together."""
     from datatui import formatting as fmt
-    from datatui.cli import render
     from datatui.palette import TERMINAL
     from datatui.visualizers import terminal
 
     session = _open(file, json_output, quiet)
+    render = session.render
     result = session.analyzer.analyze_missing()
     if json_output:
         kept = {k: v for k, v in result["columns"].items() if v.missing_percentage > threshold}
@@ -384,16 +384,17 @@ def outliers(
     quiet: Quiet = False,
 ) -> None:
     """Find values far from the rest, and unusual rows."""
-    from datatui.cli import render
     from datatui.core.kinds import DataType
     from datatui.palette import TERMINAL
+    from datatui.render import OUTLIER_METHODS
     from datatui.visualizers import terminal
 
     session = _open(file, json_output, quiet)
+    render = session.render
     name = session.column(column, DataType.NUMERIC) if column is not None else None
     with session.status("Looking for outliers"):
         result = session.analyzer.analyze_outliers(skip_multivariate=name is not None or quiet)
-    methods = [*render.OUTLIER_METHODS] if method is OutlierMethod.all else [method.value]
+    methods = [*OUTLIER_METHODS] if method is OutlierMethod.all else [method.value]
     items = result["univariate"]
     if json_output:
         return session.json(items.get(name) if name is not None else result)
@@ -401,7 +402,7 @@ def outliers(
     def count(item: Any) -> int:
         if method is OutlierMethod.all:
             return item.outlier_count
-        return getattr(item, render.OUTLIER_METHODS[method.value][1])
+        return getattr(item, OUTLIER_METHODS[method.value][1])
 
     if name is not None:
         items = {name: items[name]} if name in items else {}
@@ -442,11 +443,11 @@ def correlations(
 ) -> None:
     """Find columns that move together."""
     from datatui import formatting as fmt
-    from datatui.cli import render
     from datatui.palette import TERMINAL
     from datatui.visualizers import terminal
 
     session = _open(file, json_output, quiet)
+    render = session.render
     with session.status("Comparing columns"):
         result = session.analyzer.analyze_correlations()
     every = result["top_correlations" if method is CorrelationMethod.all else method.value]
@@ -492,12 +493,12 @@ def distributions(
 ) -> None:
     """Describe the shape of numeric columns."""
     from datatui import formatting as fmt
-    from datatui.cli import render
     from datatui.core.kinds import DataType
     from datatui.palette import TERMINAL
     from datatui.visualizers import terminal
 
     session = _open(file, json_output, quiet)
+    render = session.render
     name = session.column(column, DataType.NUMERIC) if column is not None else None
     with session.status("Fitting distributions"):
         result = session.analyzer.analyze_distributions(bins or session.settings.bins)
@@ -719,10 +720,10 @@ def config(
     """Show the settings in use and where they come from."""
     from dataclasses import fields
 
-    from datatui.cli import render
     from datatui.cli.session import fail, settings_or_exit
     from datatui.config import TEMPLATE, config_path
     from datatui.palette import TERMINAL
+    from datatui.render import Renderer
 
     console = Console(highlight=False)
     path = config_path()
@@ -738,7 +739,8 @@ def config(
     console.print(Text.assemble((str(path), "bold"), (state, TERMINAL.muted)), soft_wrap=True)
     settings = settings_or_exit()
     console.print("")
-    console.print(render.facts((f.name, getattr(settings, f.name)) for f in fields(settings)))
+    rows = [(field.name, getattr(settings, field.name)) for field in fields(settings)]
+    console.print(Renderer(TERMINAL).facts(rows))
 
 
 def main() -> None:

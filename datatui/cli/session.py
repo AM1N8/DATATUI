@@ -21,6 +21,7 @@ from datatui.core.kinds import DataType, columns_of_kind
 from datatui.core.loader import DataLoader, LoaderError
 from datatui.core.serialize import to_jsonable
 from datatui.palette import TERMINAL
+from datatui.render import Renderer
 
 __all__ = ["BRAND", "Session", "fail", "settings_or_exit"]
 
@@ -71,6 +72,10 @@ class Session:
     @cached_property
     def analyzer(self) -> DataAnalyzer:
         return DataAnalyzer(self.df, self.info.file_path.stem)
+
+    @cached_property
+    def render(self) -> Renderer:
+        return Renderer(self.palette)
 
     @property
     def decorated(self) -> bool:

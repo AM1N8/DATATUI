@@ -114,6 +114,12 @@ class DataAnalyzer:
             ("missing_matrix", buckets), lambda: MissingAnalyzer(self.df).missing_matrix(buckets)
         )
 
+    def missing_type(self, column: str) -> str:
+        """Whether the gaps in a column look random (mcar) or follow another (mar)."""
+        return self._once(
+            ("missing_type", column), lambda: MissingAnalyzer(self.df).missing_type(column)
+        )
+
     def analyze_outliers(self, skip_multivariate: bool = False) -> dict[str, Any]:
         """Return outliers per column and, unless skipped, across columns.
 
@@ -207,7 +213,7 @@ class DataAnalyzer:
             "schema": self.analyze_schema()["columns"][column],
             "statistics": self.analyze_statistics()["statistics"][column],
             "missing": self.analyze_missing()["columns"][column],
-            "missing_type": MissingAnalyzer(self.df).missing_type(column),
+            "missing_type": self.missing_type(column),
             "outliers": self.analyze_outliers(skip_multivariate=True)["univariate"].get(column),
             "distribution": self.analyze_distributions()["distributions"].get(column),
             "correlations": [
