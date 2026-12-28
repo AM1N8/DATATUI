@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from rich.cells import cell_len, set_cell_size
@@ -25,6 +25,7 @@ __all__ = [
     "BoxStats",
     "bar_chart",
     "box_plot",
+    "group_plot",
     "heatmap",
     "histogram",
     "line_chart",
@@ -33,11 +34,11 @@ __all__ = [
     "pair_grid",
     "scatter_plot",
     "sparkline",
+    "time_histogram",
     "violin_plot",
 ]
 
 _COLUMN_BLOCKS = " ▁▂▃▄▅▆▇█"
-_ROW_BLOCKS = " ▏▎▍▌▋▊▉█"
 _MIN_PLOT = 8
 
 
@@ -57,18 +58,18 @@ def _message(text: str, palette: Palette) -> Text:
 
 def _scale_line(labels: Sequence[str], width: int) -> str:
     """Spread labels over ``width``: first flush left, last flush right."""
-    line = [" "] * width
-    end = 0
+    line = " " * width
     last = len(labels) - 1
-    for index, label in enumerate(labels):
-        start = 0 if index == 0 else round(width * index / last) - (
-            len(label) if index == last else len(label) // 2
-        )  # fmt: skip
-        if index and (start < end + 1 or start + len(label) > width):
-            continue
-        line[start : start + len(label)] = label
+    # The ends matter most, so they are placed first and the rest where they fit.
+    for index in sorted(range(len(labels)), key=lambda index: index not in (0, last)):
+        label = labels[index]
+        start = {0: 0, last: width - len(label)}.get(
+            index, round(width * index / max(1, last)) - len(label) // 2
+        )
         end = start + len(label)
-    return "".join(line)[:width]
+        if start >= 0 and end <= width and not line[max(0, start - 1) : end + 1].strip():
+            line = line[:start] + label + line[end:]
+    return line
 
 
 # -- inline marks ----------------------------------------------------------------
@@ -85,17 +86,16 @@ def sparkline(values: Sequence[float], width: int, color: str = "") -> Text:
 
 
 def meter(share: float, width: int, color: str, track: str) -> Text:
-    """A horizontal bar for a share from 0 to 1, precise to an eighth of a cell."""
-    eighths = round(max(0.0, min(1.0, share)) * width * 8)
+    """A horizontal gauge for a share from 0 to 1, precise to half a cell.
+
+    The filled part is heavier as well as coloured, so it reads without colour.
+    """
+    halves = round(max(0.0, min(1.0, share)) * width * 2)
     if share > 0:
-        eighths = max(1, eighths)
-    full, part = divmod(eighths, 8)
-    text = Text(no_wrap=True)
-    text.append("█" * full, Style(color=color, bgcolor=track))
-    if part:
-        text.append(_ROW_BLOCKS[part], Style(color=color, bgcolor=track))
-    text.append(" " * (width - cell_len(text.plain)), Style(bgcolor=track))
-    return text
+        halves = max(1, halves)
+    full, half = divmod(halves, 2)
+    text = Text("━" * full + "╸" * half, color, no_wrap=True)
+    return text.append("─" * (width - full - half), track)
 
 
 def _merge_bins(values: Sequence[float], limit: int) -> list[float]:
@@ -117,14 +117,17 @@ def histogram(
 ) -> Text:
     if not len(counts) or sum(counts) == 0:
         return _message("No values to plot", palette)
-    top_label = fmt.axis(max(counts))
-    gutter = max(4, len(top_label)) + 2
-    plot_width = max(_MIN_PLOT, width - gutter)
     rows = max(2, height - (3 if median is not None else 2))
 
-    values = _merge_bins(counts, plot_width)
-    top = max(values)
-    top_label = fmt.axis(top)
+    # Merging bins to fit raises the tallest one, whose label may need more room.
+    gutter, needed = 0, 6
+    while needed > gutter:
+        gutter = needed
+        plot_width = max(_MIN_PLOT, width - gutter)
+        values = _merge_bins(counts, plot_width)
+        top = max(values)
+        top_label, half_label = fmt.axis(top), fmt.axis(top / 2)
+        needed = max(len(top_label), len(half_label)) + 2
     column = max(1, plot_width // len(values))
     # Leave a gap between columns once they are wide enough to spare it.
     bar = column - 1 if column > 2 else column
@@ -133,9 +136,7 @@ def histogram(
     lines = []
     for row in range(rows):
         base = (rows - 1 - row) * 8
-        label = (
-            top_label if row == 0 else fmt.axis(top / 2) if row == rows // 2 and rows > 4 else ""
-        )
+        label = top_label if row == 0 else half_label if row == rows // 2 and rows > 4 else ""
         line = Text(f"{label:>{gutter - 2}} ", style=palette.muted, no_wrap=True)
         line.append("┤" if label else "│", palette.line)
         cells = []
@@ -161,6 +162,17 @@ def histogram(
     ticks = [fmt.axis(low + (high - low) * share) for share in np.linspace(0, 1, 5)]
     lines.append(Text(" " * gutter + _scale_line(ticks, used), style=palette.muted))
     return _stack(lines)
+
+
+def time_histogram(
+    counts: Sequence[int], ends: tuple[str, str], width: int, height: int, palette: Palette = DARK
+) -> Text:
+    """A histogram over time, labelled with its first and last date."""
+    chart = histogram(counts, list(range(len(counts) + 1)), width, height, palette)
+    *body, scale = chart.split("\n")
+    gutter = len(scale.plain) - len(scale.plain.lstrip())
+    room = max(_MIN_PLOT, body[-1].cell_len - gutter)
+    return _stack([*body, Text(" " * gutter + _scale_line(ends, room), style=palette.muted)])
 
 
 def bar_chart(
@@ -229,32 +241,68 @@ def box_plot(boxes: Sequence[BoxStats], width: int, palette: Palette = DARK) -> 
     for box in boxes:
         low = min((box.low, *box.outliers))
         high = max((box.high, *box.outliers))
-        span = (high - low) or 1
-
-        def at(value: float, low=low, span=span) -> int:
-            return round((value - low) / span * (room - 1))
-
-        cells = [(" ", "")] * room
-        for value in box.outliers:
-            cells[at(value)] = ("•", palette.series[1])
-        for index in range(at(box.low), at(box.high) + 1):
-            cells[index] = ("─", palette.muted)
-        cells[at(box.low)] = ("├", palette.muted)
-        cells[at(box.high)] = ("┤", palette.muted)
-        for index in range(at(box.q25), at(box.q75) + 1):
-            cells[index] = ("█", palette.mark)
-        cells[at(box.median)] = ("┃", f"bold {palette.text} on {palette.mark}")
-
-        title = Text(fmt.truncate(fmt.label(box.label), room), style=f"bold {palette.text}")
-        plot = Text(no_wrap=True)
-        for character, style in cells:
-            plot.append(character, style)
         middle = f"median {fmt.number(box.median)}"
         if box.outliers:
             middle += f" · {fmt.plural(len(box.outliers), 'outlier')}"
         scale = _scale_line([fmt.axis(low), middle, fmt.axis(high)], room)
-        lines += [title, plot, Text(scale, style=palette.muted), Text()]
+        lines += [
+            Text(fmt.truncate(fmt.label(box.label), room), style=f"bold {palette.text}"),
+            _draw_box(box, low, high, room, palette),
+            Text(scale, style=palette.muted),
+            Text(),
+        ]
     return _stack(lines[:-1])
+
+
+def group_plot(boxes: Sequence[BoxStats], width: int, palette: Palette = DARK) -> Text:
+    """Compare one number across groups: a row per group on a common scale.
+
+    The scale covers the whiskers. Outliers beyond them would squeeze the boxes
+    into a corner, so those are only counted.
+    """
+    if not boxes:
+        return _message("No rows have both values", palette)
+    label_width = min(max(cell_len(fmt.label(box.label)) for box in boxes), max(8, width // 4))
+    notes = [f" {fmt.number(box.median)}" for box in boxes]
+    note_width = max(map(len, notes))
+    room = max(_MIN_PLOT, width - label_width - note_width - 1)
+    low, high = min(box.low for box in boxes), max(box.high for box in boxes)
+    lines = [Text(" " * (label_width + 1 + room) + "median".rjust(note_width), palette.muted)]
+    for box, note in zip(boxes, notes, strict=True):
+        line = Text(_pad(fmt.label(box.label), label_width) + " ", style=palette.text)
+        inside = replace(box, outliers=tuple(v for v in box.outliers if low <= v <= high))
+        # A thin body, or boxes on neighbouring rows would run into each other.
+        line.append_text(_draw_box(inside, low, high, room, palette, body="━"))
+        lines.append(line.append(note.rjust(note_width), palette.muted))
+    scale = _scale_line([fmt.axis(low), fmt.axis(high)], room)
+    lines.append(Text(" " * (label_width + 1) + scale, style=palette.muted))
+    return _stack(lines)
+
+
+def _draw_box(
+    box: BoxStats, low: float, high: float, room: int, palette: Palette, body: str = "█"
+) -> Text:
+    span = (high - low) or 1
+
+    def at(value: float) -> int:
+        return round((value - low) / span * (room - 1))
+
+    cells = [(" ", "")] * room
+    for value in box.outliers:
+        cells[at(value)] = ("•", palette.series[1])
+    for index in range(at(box.low), at(box.high) + 1):
+        cells[index] = ("─", palette.muted)
+    cells[at(box.low)] = ("├", palette.muted)
+    cells[at(box.high)] = ("┤", palette.muted)
+    for index in range(at(box.q25), at(box.q75) + 1):
+        cells[index] = (body, palette.mark)
+    ground = f" on {palette.mark}" if body == "█" else ""
+    ink = palette.ink if ground else palette.text
+    cells[at(box.median)] = ("┃", f"bold {ink}{ground}")
+    line = Text(no_wrap=True)
+    for character, style in cells:
+        line.append(character, style)
+    return line
 
 
 def violin_plot(

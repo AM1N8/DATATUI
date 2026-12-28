@@ -31,7 +31,7 @@ def number(value: Any) -> str:
     magnitude = abs(value)
     if magnitude >= 1e12 or 0 < magnitude < 0.001:
         return f"{value:.2e}"
-    if value == int(value):
+    if value == int(value) or magnitude >= 10_000:
         return f"{value:,.0f}"
     if magnitude >= 100:
         return f"{value:,.1f}"

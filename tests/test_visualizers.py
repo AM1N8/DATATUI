@@ -25,9 +25,10 @@ def test_canvas_places_dots_from_the_bottom_left():
 def test_sparkline_and_meter_keep_small_values_visible():
     assert terminal.sparkline([0, 1, 1000], 3).plain == " ▁█"
     assert terminal.sparkline([], 4).plain == "    "
-    assert terminal.meter(0, 4, "red", "blue").plain == "    "
-    assert terminal.meter(0.0001, 4, "red", "blue").plain == "▏   "
-    assert terminal.meter(7, 4, "red", "blue").plain == "████"
+    assert terminal.meter(0, 4, "red", "blue").plain == "────"
+    assert terminal.meter(0.0001, 4, "red", "blue").plain == "╸───"
+    assert terminal.meter(0.5, 4, "red", "blue").plain == "━━──"
+    assert terminal.meter(7, 4, "red", "blue").plain == "━━━━"
 
 
 def test_histogram_columns_follow_the_counts():
