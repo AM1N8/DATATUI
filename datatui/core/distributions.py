@@ -58,6 +58,15 @@ class DistributionInfo:
     is_normal: bool = False
     quartiles: dict[str, float] = field(default_factory=dict)
 
+    @property
+    def fit_label(self) -> str:
+        """The closest known family, unless even that one is a poor match."""
+        if self.best_fit is None:
+            return "–"
+        if self.best_fit["goodness_of_fit"] == "poor":
+            return "none close"
+        return self.best_fit["distribution"].replace("_", " ")
+
 
 class DistributionAnalyzer:
     def __init__(self, df: pl.DataFrame, kinds: dict[str, DataType] | None = None):

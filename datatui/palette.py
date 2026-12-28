@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from datatui.core.kinds import DataType
 
-__all__ = ["DARK", "KIND_GLYPHS", "PALETTES", "Palette", "blend", "get_palette"]
+__all__ = ["DARK", "KIND_GLYPHS", "PALETTES", "TERMINAL", "Palette", "blend", "get_palette"]
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,8 @@ class Palette:
     series: tuple[str, str, str, str, str]
     #: Middle of the diverging scale: visibly a filled cell, but no hue.
     neutral: str
+    #: Text on a filled cell.
+    ink: str
 
     @property
     def mark(self) -> str:
@@ -94,6 +96,7 @@ DARK = Palette(
     error="#ff7185",
     series=("#2f9fe0", "#d9743f", "#2fa37f", "#8f6fe8", "#d65c95"),
     neutral="#233348",
+    ink="#ffffff",
 )
 
 LIGHT = Palette(
@@ -112,6 +115,7 @@ LIGHT = Palette(
     error="#c22f45",
     series=("#0b78be", "#c4581f", "#0f8a6c", "#6a4bd0", "#bc3f7c"),
     neutral="#dde5ee",
+    ink="#14243a",
 )
 
 # For projectors, bright rooms and low vision: pure ground, brighter inks.
@@ -131,6 +135,29 @@ CONTRAST = Palette(
     error="#ff9aa8",
     series=("#2f9fe0", "#d9743f", "#2fa37f", "#8f6fe8", "#d65c95"),
     neutral="#2e2e2e",
+    ink="#ffffff",
+)
+
+# For command output, which lands on whatever background the terminal has: body
+# text keeps the terminal's own colour, and accents are mid-tones that read on
+# both black and white.
+TERMINAL = Palette(
+    name="terminal",
+    dark=True,
+    background="default",
+    surface="default",
+    panel="default",
+    line="#76879b",
+    text="default",
+    muted="#76879b",
+    primary="#2a8fd0",
+    on_primary="#ffffff",
+    success="#2e9e6b",
+    warning="#b8860b",
+    error="#e0455e",
+    series=("#2a8fd0", "#cf6a36", "#2a9675", "#8263dd", "#cf5189"),
+    neutral="#3a4c62",
+    ink="#ffffff",
 )
 
 PALETTES = {palette.name: palette for palette in (DARK, LIGHT, CONTRAST)}

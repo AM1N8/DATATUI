@@ -8,6 +8,7 @@ from typing import Any
 
 from datatui.formatting import label, percent, plural
 
+from .correlations import METHOD_LABELS, strength_text
 from .loader import is_duplicate_name, is_unnamed
 from .schema import SemanticType
 
@@ -184,7 +185,7 @@ def _correlations(correlations: dict[str, Any], schema: dict[str, Any]) -> list[
             Finding(
                 Severity.NOTICE,
                 f"{names[0]} tracks {names[1]}",
-                f"Correlation {pair.correlation:+.2f}"
+                f"{strength_text(pair)} ({METHOD_LABELS[pair.method]})"
                 + ("; one may be redundant" if strength >= 0.9 else ""),
                 "correlations",
                 names,

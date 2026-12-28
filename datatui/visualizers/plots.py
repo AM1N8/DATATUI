@@ -233,7 +233,8 @@ def draw_distribution(data: PlotData, palette: Palette) -> Figure:
     axes = grid[1, 1]
     axes.set(title="Against a normal distribution", xlabel="Expected", ylabel="Observed")
     if len(values) > 2 and values.min() < values.max():
-        (expected, observed), (slope, intercept, _) = stats.probplot(values)
+        with np.errstate(over="ignore", invalid="ignore"):
+            (expected, observed), (slope, intercept, _) = stats.probplot(values)
         axes.scatter(expected, observed, s=10, color=palette.mark, alpha=0.7, linewidths=0)
         ends = np.array([expected[0], expected[-1]])
         axes.plot(ends, slope * ends + intercept, color=palette.series[1], linewidth=1.5)

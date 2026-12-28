@@ -20,20 +20,32 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
+from datatui.formatting import signed
+
 from .kinds import DataType, classify_frame, columns_of_kind, count_unique
 
 __all__ = [
     "METHODS",
+    "METHOD_LABELS",
     "CorrelationAnalyzer",
     "CorrelationPair",
     "analyze_correlations",
     "get_correlation_matrix",
     "get_top_correlations",
     "strength_label",
+    "strength_text",
     "trend_line",
 ]
 
 METHODS = ("pearson", "spearman", "cramers_v", "mixed")
+
+METHOD_LABELS = {
+    "pearson": "Pearson",
+    "spearman": "Spearman",
+    "cramers_v": "Cramér's V",
+    "point_biserial": "point-biserial",
+    "correlation_ratio": "correlation ratio",
+}
 
 # Beyond this, a contingency table is mostly empty cells and says nothing useful.
 MAX_LEVELS = 100
@@ -44,11 +56,19 @@ class CorrelationPair:
     column1: str
     column2: str
     correlation: float
+    #: One of the keys of METHOD_LABELS.
     method: str
     p_value: float | None = None
 
 
 Pairs = dict[tuple[str, str], CorrelationPair]
+
+
+def strength_text(pair: CorrelationPair) -> str:
+    """Show a sign only for measures that have a direction."""
+    if pair.method in ("cramers_v", "correlation_ratio"):
+        return f"{pair.correlation:.2f}"
+    return signed(pair.correlation)
 
 
 def strength_label(value: float) -> str:
@@ -206,7 +226,7 @@ class CorrelationAnalyzer:
 
     def get_top_correlations(
         self,
-        n: int = 10,
+        n: int | None = 10,
         min_correlation: float = 0.0,
         methods: Iterable[str] = METHODS,
     ) -> list[CorrelationPair]:

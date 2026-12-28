@@ -150,7 +150,7 @@ class DataAnalyzer:
             analyzer = CorrelationAnalyzer(self.df, self.kinds)
             return {
                 **{method: list(analyzer.pairs(method).values()) for method in METHODS},
-                "top_correlations": analyzer.get_top_correlations(n=100, min_correlation=0.1),
+                "top_correlations": analyzer.get_top_correlations(n=None),
                 "correlation_matrix": analyzer.get_correlation_matrix("pearson"),
                 "spearman_matrix": analyzer.get_correlation_matrix("spearman"),
                 "cramers_v_matrix": analyzer.get_correlation_matrix("cramers_v"),

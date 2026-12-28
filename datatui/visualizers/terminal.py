@@ -18,7 +18,7 @@ from rich.text import Text
 from datatui import formatting as fmt
 from datatui.core.correlations import trend_line
 from datatui.core.distributions import density
-from datatui.palette import DARK, Palette, blend
+from datatui.palette import DARK, Palette
 from datatui.visualizers.canvas import Canvas
 
 __all__ = [
@@ -430,8 +430,8 @@ def heatmap(
                 continue
             ground = palette.neutral if index == column else palette.diverging(value)
             text = "" if index == column or cell < 5 else fmt.signed(value)
-            strong = abs(value) > 0.5
-            ink = ("#ffffff" if not palette.dark else palette.text) if strong else palette.text
+            # On a light theme strong cells are dark enough to need light text.
+            ink = "#ffffff" if abs(value) > 0.5 else palette.ink
             line.append(text.center(cell), Style(color=ink, bgcolor=ground))
         lines.append(line)
     if shown < len(labels):
@@ -460,9 +460,12 @@ def missing_matrix(
             start = index * len(buckets) // room
             stop = max(start + 1, (index + 1) * len(buckets) // room)
             share = float(buckets[start:stop].mean())
-            # Even a sliver of missing rows must be distinguishable from none.
-            tint = 0.0 if share == 0 else 0.25 + 0.75 * share
-            line.append("▄", blend(palette.neutral, palette.series[1], tint))
+            # Height as well as colour, so it still reads without colour. Even a
+            # sliver of missing rows must be distinguishable from none.
+            if share == 0:
+                line.append("▁", palette.neutral)
+            else:
+                line.append(_COLUMN_BLOCKS[max(3, round(share * 8))], palette.series[1])
         lines.append(line)
     scale = _scale_line(["first row", "last row"], room)
     lines.append(Text(" " * (label_width + 1) + scale, style=palette.muted))

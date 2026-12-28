@@ -4,7 +4,7 @@ import pytest
 
 from datatui.config import TEMPLATE, ConfigError, Settings, config_path, load_settings
 from datatui.core.kinds import DataType
-from datatui.palette import DARK, KIND_GLYPHS, PALETTES, blend
+from datatui.palette import DARK, KIND_GLYPHS, PALETTES, TERMINAL, blend
 
 
 @pytest.fixture
@@ -81,6 +81,12 @@ def test_text_and_marks_are_legible(palette):
     assert contrast(palette.on_primary, palette.primary) >= 4.5
     for mark in palette.series:
         assert contrast(mark, palette.surface) >= 3
+
+
+def test_command_output_is_legible_on_any_background():
+    accents = (*TERMINAL.series, TERMINAL.muted, TERMINAL.success, TERMINAL.warning)
+    for color in (*accents, TERMINAL.primary, TERMINAL.error):
+        assert min(contrast(color, "#ffffff"), contrast(color, "#101010")) >= 3
 
 
 def test_every_kind_has_its_own_glyph():
