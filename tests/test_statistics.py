@@ -78,3 +78,35 @@ def test_matrix_shows_gaps_anywhere_in_the_file():
     df = pl.DataFrame({"a": [1] * 900 + [None] * 100})
     shares = MissingAnalyzer(df).missing_matrix(buckets=10)["a"]
     assert shares == [0.0] * 9 + [1.0]
+
+
+def test_gap_cause_names_the_column_that_explains_the_gaps(rides):
+    analyzer = MissingAnalyzer(rides)
+    cause = analyzer.gap_cause("battery")
+    assert (cause.column, cause.through) == ("electric", "values")
+    assert cause.strength == pytest.approx(1.0)
+    assert analyzer.gap_cause("fare") is None, "nothing is missing"
+
+
+def test_gap_cause_sees_numbers_and_ignores_chance():
+    rng = np.random.default_rng(3)
+    x, noise = rng.normal(size=2_000), rng.normal(size=2_000)
+    city = rng.choice(["a", "b", "c"], 2_000)
+    df = pl.DataFrame(
+        {
+            "x": x,
+            "noise": noise,
+            "city": city,
+            "follows": [None if v > 0.8 else 1.0 for v in x],
+            "random": [None if v < 0.2 else 1.0 for v in rng.random(2_000)],
+        }
+    )
+    analyzer = MissingAnalyzer(df)
+    assert analyzer.gap_cause("follows").column == "x"
+    assert analyzer.gap_cause("random") is None
+
+
+@pytest.mark.parametrize("name", ["", "[x]", "gap", "value"])
+def test_gap_cause_with_awkward_names(name):
+    df = pl.DataFrame({name: [1, 2] * 100, "hole": [None, "x"] * 100, "gone": [None, 1] * 100})
+    assert MissingAnalyzer(df).gap_cause("hole").column == name

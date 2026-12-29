@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
@@ -10,6 +11,7 @@ from datatui.formatting import label, percent, plural
 
 from .correlations import METHOD_LABELS, strength_text
 from .loader import is_duplicate_name, is_unnamed
+from .missing import GapCause
 from .schema import SemanticType
 
 __all__ = ["Finding", "Severity", "find_insights"]
@@ -34,6 +36,8 @@ class Finding:
 
 
 MAX_PER_RULE = 3
+#: A scale such as 1 to 5 has a rarely used end, not outliers.
+SCALE_VALUES = 10
 
 
 def find_insights(
@@ -43,6 +47,7 @@ def find_insights(
     correlations: dict[str, Any],
     distributions: dict[str, Any],
     duplicate_rows: int | None,
+    gap_cause: Callable[[str], GapCause | None],
 ) -> list[Finding]:
     rows = schema["total_rows"]
     if rows == 0:
@@ -51,8 +56,8 @@ def find_insights(
         ]
     findings = [
         *_structure(schema, duplicate_rows, rows),
-        *_missing(missing),
-        *_outliers(outliers),
+        *_missing(missing, gap_cause),
+        *_outliers(outliers, schema),
         *_correlations(correlations, schema),
         *_distributions(distributions, schema),
     ]
@@ -112,7 +117,7 @@ def _structure(schema: dict[str, Any], duplicate_rows: int | None, rows: int) ->
     return findings
 
 
-def _missing(missing: dict[str, Any]) -> list[Finding]:
+def _missing(missing: dict[str, Any], gap_cause: Callable[[str], GapCause | None]) -> list[Finding]:
     findings = []
     ranked = sorted(
         (info for info in missing["columns"].values() if info.missing_percentage >= 20),
@@ -120,11 +125,16 @@ def _missing(missing: dict[str, Any]) -> list[Finding]:
     )
     for info in ranked[:MAX_PER_RULE]:
         severe = info.missing_percentage >= 50
+        detail = "Too sparse to impute safely" if severe else "Imputing or filtering will matter"
+        cause = gap_cause(info.column_name)
+        if cause and cause.through == "values" and cause.strength > 0.95:
+            severe = False
+            detail = f"It depends on {_names([cause.column])}, so this may be by design"
         findings.append(
             Finding(
                 Severity.CRITICAL if severe else Severity.WARNING,
                 f"{_names([info.column_name])} is {percent(info.missing_percentage)} empty",
-                "Too sparse to impute safely" if severe else "Imputing or filtering will matter",
+                detail,
                 "missing",
                 [info.column_name],
             )
@@ -158,7 +168,12 @@ def _linked_groups(related: list[tuple[str, str, float]]) -> list[list[str]]:
     return groups
 
 
-def _outliers(outliers: dict[str, Any]) -> list[Finding]:
+def _outliers(outliers: dict[str, Any], schema: dict[str, Any]) -> list[Finding]:
+    ranked = [
+        (name, share)
+        for name, share in outliers["summary"]["high_outlier_columns"]
+        if schema["columns"][name].unique_count > SCALE_VALUES
+    ]
     return [
         Finding(
             Severity.WARNING,
@@ -167,7 +182,7 @@ def _outliers(outliers: dict[str, Any]) -> list[Finding]:
             "outliers",
             [name],
         )
-        for name, share in outliers["summary"]["high_outlier_columns"][:MAX_PER_RULE]
+        for name, share in ranked[:MAX_PER_RULE]
     ]
 
 

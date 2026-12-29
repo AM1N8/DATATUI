@@ -360,7 +360,11 @@ def missing(
         f"{fmt.plural(len(result['columns_with_missing']), 'column')}. "
         f"{complete} of rows are complete.",
         "",
-        render.missing(affected, session.analyzer.kinds),
+        render.missing(
+            affected,
+            session.analyzer.kinds,
+            {item.column_name: session.analyzer.gap_cause(item.column_name) for item in affected},
+        ),
     )
     width = min(session.console.width, 110)
     matrix = session.analyzer.missing_matrix(width)

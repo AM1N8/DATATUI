@@ -12,12 +12,8 @@ from datatui.visualizers import terminal
 
 METER = 12
 
-_CAUSES = {
-    "mcar": "The gaps do not follow any numeric column, so they may well be random.",
-    "mar": "The gaps follow other columns, so dropping these rows would skew the data.",
-    "all_missing": "The column is empty.",
-    "no_missing": "Every row has a value.",
-}
+#: Above this, one column decides whether another is filled in.
+DECIDED = 0.95
 
 
 class MissingView(TableView):
@@ -74,12 +70,7 @@ class MissingView(TableView):
 
     def detail(self, row: Row, width: int) -> RenderableType:
         assert self.analyzer is not None
-        blocks: list[RenderableType] = []
-        if self.result["columns"][row.key].missing_count:
-            cause = _CAUSES[self.analyzer.missing_type(row.key)]
-            blocks += [Text(cause), ""]
-        else:
-            blocks += [Text(_CAUSES["no_missing"], self.palette.muted), ""]
+        blocks: list[RenderableType] = [self._cause(row.key), ""]
 
         shares = self.analyzer.missing_matrix(200)
         affected = self.result["columns_with_missing"]
@@ -98,3 +89,24 @@ class MissingView(TableView):
                 self.render_as.missing_patterns(together),
             ]
         return Group(*blocks)
+
+    def _cause(self, name: str) -> Text:
+        """Say in a sentence why the column may be empty where it is."""
+        assert self.analyzer is not None
+        kind = self.analyzer.missing_type(name)
+        if kind == "no_missing":
+            return Text("Every row has a value.", self.palette.muted)
+        if kind == "all_missing":
+            return Text("The column is empty.")
+        cause = self.analyzer.gap_cause(name)
+        if cause is None:
+            return Text("No other column predicts the gaps, so they may well be random.")
+        other = (fmt.truncate(fmt.label(cause.column), 40), "bold")
+        if cause.through == "gaps":
+            return Text.assemble("The gaps are mostly the same ones as in ", other, ".")
+        if cause.strength > DECIDED:
+            return Text.assemble(other, " decides whether there is a value, perhaps by design.")
+        return Text.assemble(
+            "The gaps follow ", other, f" (strength {cause.strength:.2f}), ",
+            "so dropping these rows would skew the data.",
+        )  # fmt: skip

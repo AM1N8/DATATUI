@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import polars as pl
 
+from .kinds import DataType, classify_frame
+
 __all__ = [
     "ColumnMissingInfo",
+    "GapCause",
     "MissingAnalyzer",
     "MissingPattern",
     "analyze_missing",
@@ -18,6 +22,11 @@ __all__ = [
 
 # Correlation between two missingness masks above which one explains the other.
 RELATED_THRESHOLD = 0.5
+# The same for values, which predict gaps less sharply than other gaps do.
+CAUSE_THRESHOLD = 0.2
+# Standard errors a cause must clear, so that small files do not invent one.
+CAUSE_CERTAINTY = 4.0
+CAUSE_SAMPLE = 50_000
 
 
 @dataclass
@@ -36,9 +45,21 @@ class MissingPattern:
     percentage: float
 
 
+@dataclass
+class GapCause:
+    """The column that best predicts where another one is empty."""
+
+    column: str
+    #: From 0 to 1, where 1 means the gaps are fully determined.
+    strength: float
+    #: "values" when what the column holds matters, "gaps" when both are empty together.
+    through: str
+
+
 class MissingAnalyzer:
-    def __init__(self, df: pl.DataFrame):
+    def __init__(self, df: pl.DataFrame, kinds: dict[str, DataType] | None = None):
         self.df = df
+        self.kinds = kinds if kinds is not None else classify_frame(df)
         self.total_rows = len(df)
 
     def analyze_missing(self) -> dict[str, Any]:
@@ -151,6 +172,47 @@ class MissingAnalyzer:
                     pairs.append((name, other, value))
         return sorted(pairs, key=lambda pair: -abs(pair[2]))
 
+    def gap_cause(self, column: str) -> GapCause | None:
+        """Find the column that best predicts where this one is empty.
+
+        Numbers are compared by rank, categories by how much the share of gaps
+        differs between them, and gaps with gaps. Large files are sampled.
+        """
+        if not 0 < self.df[column].null_count() < self.total_rows:
+            return None
+        sample, ranks = self._evidence
+        gaps = sample[column].is_null().cast(pl.Float64)
+        strengths = _by_rank(gaps, ranks) | {
+            name: _by_group(gaps, sample[name])
+            for name, kind in self.kinds.items()
+            if kind in (DataType.CATEGORICAL, DataType.BOOLEAN)
+        }
+        causes = [
+            GapCause(name, strength, "values")
+            for name, strength in strengths.items()
+            if name != column
+            and strength >= CAUSE_THRESHOLD
+            and strength * (len(sample) - sample[name].null_count()) ** 0.5 > CAUSE_CERTAINTY
+        ]
+        causes += [
+            GapCause(name, abs(value), "gaps")
+            for name, value in self.get_correlation_with_missing(column).items()
+            if abs(value) > RELATED_THRESHOLD
+        ]
+        # On a tie, values explain more than a second column with the same gaps.
+        return max(
+            causes, key=lambda c: (round(c.strength, 2), c.through == "values"), default=None
+        )
+
+    @cached_property
+    def _evidence(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Rows to compare gaps against, and the ranks of their numbers."""
+        sample = self.df
+        if len(sample) > CAUSE_SAMPLE:
+            sample = sample.sample(CAUSE_SAMPLE, seed=0)
+        numeric = [name for name, kind in self.kinds.items() if kind is DataType.NUMERIC]
+        return sample, sample.select(pl.col(name).rank() for name in numeric)
+
     def missing_type(self, column: str) -> str:
         """Suggest why a column has gaps: ``mar`` when other columns predict them.
 
@@ -161,8 +223,7 @@ class MissingAnalyzer:
             return "no_missing"
         if missing == self.total_rows:
             return "all_missing"
-        related = self.get_correlation_with_missing(column).values()
-        return "mar" if any(abs(value) > RELATED_THRESHOLD for value in related) else "mcar"
+        return "mar" if self.gap_cause(column) else "mcar"
 
     def get_missing_summary(self) -> dict[str, Any]:
         analysis = self.analyze_missing()
@@ -179,6 +240,31 @@ class MissingAnalyzer:
             "low_missing_columns": [item for item in ranked if 0 < item[1] <= 10],
             "top_patterns": analysis["patterns"][:5],
         }
+
+
+def _by_rank(gaps: pl.Series, ranks: pl.DataFrame) -> dict[str, float]:
+    """How far a number rises or falls where the gaps are, from 0 to 1."""
+    if not ranks.width:
+        return {}
+    row = ranks.with_columns(gaps.alias("\0gap")).select(
+        pl.corr("\0gap", name).abs().alias(name) for name in ranks.columns
+    )
+    return {
+        name: value for name, value in row.row(0, named=True).items() if value == value and value
+    }
+
+
+def _by_group(gaps: pl.Series, values: pl.Series) -> float:
+    """How much the share of gaps differs between groups, less what chance would give."""
+    pairs = pl.DataFrame({"gap": gaps, "value": values}).drop_nulls()
+    groups = pairs.group_by("value").agg(pl.len(), pl.col("gap").mean())
+    spare = len(pairs) - len(groups)
+    spread = pairs["gap"].var(ddof=0)
+    if not spread or spare <= 0:
+        return 0.0
+    between = (groups["len"] * (groups["gap"] - pairs["gap"].mean()) ** 2).sum()
+    explained = between / len(pairs) / spread
+    return max(0.0, 1 - (1 - explained) * (len(pairs) - 1) / spare) ** 0.5
 
 
 def _percent(part: int, whole: int, empty: float = 0.0) -> float:

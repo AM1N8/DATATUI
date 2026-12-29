@@ -115,7 +115,7 @@ class OverviewView(View):
         for row in frame.select(names).head(SAMPLE_ROWS).iter_rows():
             table.add_row(
                 *(
-                    self.render_as.value(value, 32, right=kinds[name] is DataType.NUMERIC)
+                    self.render_as.stored(value, 32, right=kinds[name] is DataType.NUMERIC)
                     for name, value in zip(names, row, strict=True)
                 )
             )

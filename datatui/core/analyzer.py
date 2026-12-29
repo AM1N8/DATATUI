@@ -7,6 +7,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, TypeVar
 
 import polars as pl
@@ -16,7 +17,7 @@ from .distributions import DistributionAnalyzer
 from .insights import Finding, find_insights
 from .kinds import classify_frame
 from .loader import is_duplicate_name, is_unnamed
-from .missing import MissingAnalyzer
+from .missing import GapCause, MissingAnalyzer
 from .outliers import MAX_MULTIVARIATE_ROWS, OutlierDetector
 from .schema import Cardinality, SchemaDetector, SemanticType
 from .statistics import StatisticsAnalyzer
@@ -107,18 +108,27 @@ class DataAnalyzer:
         )
 
     def analyze_missing(self) -> dict[str, Any]:
-        return self._once("missing", lambda: MissingAnalyzer(self.df).analyze_missing())
+        return self._once("missing", self._missing.analyze_missing)
 
     def missing_matrix(self, buckets: int = 100) -> dict[str, list[float]]:
         return self._once(
-            ("missing_matrix", buckets), lambda: MissingAnalyzer(self.df).missing_matrix(buckets)
+            ("missing_matrix", buckets), lambda: self._missing.missing_matrix(buckets)
         )
+
+    @cached_property
+    def _missing(self) -> MissingAnalyzer:
+        return MissingAnalyzer(self.df, self.kinds)
 
     def missing_type(self, column: str) -> str:
         """Whether the gaps in a column look random (mcar) or follow another (mar)."""
-        return self._once(
-            ("missing_type", column), lambda: MissingAnalyzer(self.df).missing_type(column)
-        )
+        info = self.analyze_missing()["columns"][column]
+        if info.missing_count in (0, info.total_count):
+            return "all_missing" if info.missing_count else "no_missing"
+        return "mar" if self.gap_cause(column) else "mcar"
+
+    def gap_cause(self, column: str) -> GapCause | None:
+        """The column that best predicts where this one is empty, if any does."""
+        return self._once(("gap_cause", column), lambda: self._missing.gap_cause(column))
 
     def analyze_outliers(self, skip_multivariate: bool = False) -> dict[str, Any]:
         """Return outliers per column and, unless skipped, across columns.
@@ -200,6 +210,7 @@ class DataAnalyzer:
                 self.analyze_correlations(),
                 self.analyze_distributions(),
                 self.count_duplicate_rows(),
+                self.gap_cause,
             ),
         )
 

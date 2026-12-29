@@ -201,7 +201,7 @@ class ColumnScreen(ModalScreen[None]):
         about = [schema.data_type.value]
         if schema.semantic_type is not SemanticType.NONE:
             about.append(f"looks like {fmt.label(schema.semantic_type.value)}")
-        about.append(f"stored as {schema.dtype}")
+        about.append(f"stored as {fmt.dtype(schema.dtype)}")
         blocks: list[RenderableType] = [Text(", ".join(about), render.palette.muted), ""]
 
         findings = [f for f in analyzer.get_insights() if column in f.columns]

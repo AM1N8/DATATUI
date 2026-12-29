@@ -25,7 +25,7 @@ from datatui.core.correlations import (
 from datatui.core.distributions import NORMALITY_TESTS, DistributionInfo
 from datatui.core.insights import Finding, Severity
 from datatui.core.kinds import DataType
-from datatui.core.missing import MissingPattern
+from datatui.core.missing import GapCause, MissingPattern
 from datatui.core.outliers import MultivariateOutlierInfo, OutlierInfo
 from datatui.core.schema import ColumnSchema, SemanticType
 from datatui.core.statistics import (
@@ -70,7 +70,11 @@ class Renderer:
         }[severity]
 
     def table(self, *headings: str) -> Table:
-        """A borderless table. A heading that starts with ``>`` is right-aligned."""
+        """A borderless table.
+
+        A heading that starts with ``>`` is right-aligned. One that starts with
+        ``~`` gives way first when space is short, so that the rest stay whole.
+        """
         grid = Table(
             box=box.SIMPLE_HEAD, border_style=self.palette.line, header_style=self.palette.muted,
             show_edge=False, pad_edge=False, padding=(0, 2, 0, 0),
@@ -78,9 +82,9 @@ class Renderer:
         for heading in headings:
             right = heading.startswith(">")
             grid.add_column(
-                heading.removeprefix(">"),
+                heading.lstrip(">~"),
                 justify="right" if right else "left",
-                no_wrap=True,
+                no_wrap=not heading.startswith("~"),
                 overflow="ellipsis",
             )
         return grid
@@ -103,8 +107,13 @@ class Renderer:
             return Text(fmt.MISSING, self.palette.muted, justify=justify)
         if isinstance(value, Text):
             return value
-        text = fmt.number(value) if isinstance(value, float) else fmt.truncate(value, width)
-        return Text(text, justify=justify)
+        text = fmt.number(value) if isinstance(value, float) else fmt.verbatim(value)
+        return Text(fmt.truncate(text, width), justify=justify)
+
+    def stored(self, value: object, width: int = 28, right: bool = False) -> Text:
+        """A single cell of the data, with every decimal it has."""
+        shown = fmt.verbatim(value) if isinstance(value, float) else value
+        return self.value(shown, width, right)
 
     def heading(self, text: str) -> Text:
         return Text(text, "bold")
@@ -149,7 +158,7 @@ class Renderer:
         """The first rows, with as many columns as fit."""
         names, used = [], 0
         for name in frame.columns:
-            cells = [self.value(value, 24).cell_len for value in frame[name].to_list()]
+            cells = [self.stored(value, 24).cell_len for value in frame[name].to_list()]
             used += max([cell_len(_name(name)) + 2, *cells]) + 3
             if used > width and names:
                 break
@@ -163,7 +172,7 @@ class Renderer:
                 no_wrap=True,
             )
         for row in frame.select(names).iter_rows():
-            grid.add_row(*(self.value(value, 24) for value in row))
+            grid.add_row(*(self.stored(value, 24) for value in row))
         if hidden := len(frame.columns) - len(names):
             return Group(
                 grid, Text(f"… and {fmt.plural(hidden, 'more column')}", self.palette.muted)
@@ -174,22 +183,23 @@ class Renderer:
 
     def schema(self, columns: Iterable[ColumnSchema]) -> Table:
         grid = self.table(
-            "Column", "Type", "Looks like", ">Unique", ">Missing", ">Memory", "Example"
+            "Column", "Type", "Looks like", ">Unique", ">Missing", ">Memory", "~Example"
         )
         for column in columns:
             semantic = column.semantic_type
-            example = next(iter(column.sample_values), None)
+            example = self.stored(next(iter(column.sample_values), None), 24)
+            example.no_wrap, example.overflow = True, "ellipsis"
             missing = column.null_percentage
             grid.add_row(
                 self.name_cell(column.column_name, column.data_type),
-                Text(column.dtype, self.palette.muted),
+                Text(fmt.dtype(column.dtype), self.palette.muted),
                 "" if semantic is SemanticType.NONE else fmt.label(semantic.value),
                 f"{column.unique_count:,}",
                 Text(
                     fmt.percent(missing), self.palette.severity(missing, 5, 30) if missing else ""
                 ),
                 fmt.megabytes(column.memory_mb),
-                self.value(example, 24),
+                example,
             )
         return grid
 
@@ -197,12 +207,15 @@ class Renderer:
         return self.facts(
             [
                 ("Kind", column.data_type.value),
-                ("Stored as", column.dtype),
+                ("Stored as", fmt.dtype(column.dtype)),
                 ("Looks like", fmt.label(column.semantic_type.value)),
                 ("Unique values", f"{column.unique_count:,} ({column.cardinality.value})"),
                 ("Missing", f"{column.null_count:,} ({fmt.percent(column.null_percentage)})"),
                 ("Memory", fmt.megabytes(column.memory_mb)),
-                ("Examples", ", ".join(fmt.truncate(value, 24) for value in column.sample_values)),
+                (
+                    "Examples",
+                    ", ".join(self.stored(value, 24).plain for value in column.sample_values),
+                ),
             ]
         )
 
@@ -257,7 +270,9 @@ class Renderer:
             grid = self.table("Other", "Type", ">Unique")
             for name, item in items:
                 grid.add_row(
-                    self.name_cell(name, kinds[name]), item.dtype, f"{item.unique_count:,}"
+                    self.name_cell(name, kinds[name]),
+                    fmt.dtype(item.dtype),
+                    f"{item.unique_count:,}",
                 )
             blocks.append(grid)
         return blocks
@@ -358,8 +373,10 @@ class Renderer:
 
     # -- missing values ----------------------------------------------------------------
 
-    def missing(self, columns: Iterable[Any], kinds: dict[str, DataType]) -> Table:
-        grid = self.table("Column", ">Missing", ">Share", "")
+    def missing(
+        self, columns: Iterable[Any], kinds: dict[str, DataType], causes: dict[str, GapCause | None]
+    ) -> Table:
+        grid = self.table("Column", ">Missing", ">Share", "", "Gaps follow")
         for column in columns:
             share = column.missing_percentage
             grid.add_row(
@@ -367,15 +384,25 @@ class Renderer:
                 f"{column.missing_count:,}",
                 fmt.percent(share),
                 self._share(share, self.palette.severity(share, 5, 30)),
+                self.gap_cause(causes.get(column.column_name)),
             )
         return grid
 
+    def gap_cause(self, cause: GapCause | None) -> Text:
+        if cause is None:
+            return Text(fmt.MISSING, self.palette.muted)
+        return Text.assemble(
+            _name(cause.column),
+            (f" {'gaps ' if cause.through == 'gaps' else ''}", self.palette.muted),
+            (f"{cause.strength:.2f}", self.palette.muted),
+        )
+
     def missing_patterns(self, patterns: Sequence[MissingPattern]) -> Table:
-        grid = self.table(">Rows", ">Share", "Missing together")
+        grid = self.table(">Rows", ">Share", "~Missing together")
         for pattern in patterns[:ROWS_SHOWN]:
             names = ", ".join(map(_name, pattern.columns)) or "nothing missing"
             grid.add_row(
-                f"{pattern.count:,}", fmt.percent(pattern.percentage), self.value(names, 70)
+                f"{pattern.count:,}", fmt.percent(pattern.percentage), self.value(names, 160)
             )
         return grid
 

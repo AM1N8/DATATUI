@@ -47,7 +47,7 @@ class SchemaView(TableView):
                     key=name,
                     cells=(
                         self.render_as.name_cell(name, column.data_type),
-                        Text(column.dtype, self.palette.muted),
+                        Text(fmt.dtype(column.dtype), self.palette.muted),
                         looks,
                         f"{column.unique_count:,}",
                         Text(
