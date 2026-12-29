@@ -389,6 +389,7 @@ def outliers(
 ) -> None:
     """Find values far from the rest, and unusual rows."""
     from datatui.core.kinds import DataType
+    from datatui.core.outliers import MAX_MULTIVARIATE_ROWS
     from datatui.palette import TERMINAL
     from datatui.render import OUTLIER_METHODS
     from datatui.visualizers import terminal
@@ -428,6 +429,10 @@ def outliers(
     elif result["multivariate"]:
         session.section("Unusual rows", "found with an isolation forest")
         session.print(render.unusual_rows(result["multivariate"]))
+    elif len(session.df) > MAX_MULTIVARIATE_ROWS:
+        limit = f"{MAX_MULTIVARIATE_ROWS:,}"
+        note = f"Rows are compared as a whole only in files of up to {limit} rows"
+        session.print("", Text(note, TERMINAL.muted))
     return None
 
 

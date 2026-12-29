@@ -112,3 +112,9 @@ def test_verbatim(value, expected):
 )
 def test_dtype(dtype, expected):
     assert fmt.dtype(str(dtype)) == expected
+
+
+def test_span_hides_rounding_errors():
+    assert fmt.span(8.88e-16, 7.76) == "0 to 7.76"
+    assert fmt.span(-2.5, 1e-15) == "-2.50 to 0"
+    assert fmt.span(1e-9, 3e-9) == "1.00e-09 to 3.00e-09"

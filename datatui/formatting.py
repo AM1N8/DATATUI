@@ -21,6 +21,7 @@ __all__ = [
     "percent",
     "plural",
     "signed",
+    "span",
     "truncate",
     "verbatim",
 ]
@@ -43,6 +44,12 @@ def number(value: Any) -> str:
     if magnitude >= 1:
         return f"{value:,.2f}"
     return f"{value:.3f}"
+
+
+def span(low: float, high: float) -> str:
+    """A range. An end that is only a rounding error away from zero is zero."""
+    noise = abs(high - low) * 1e-12
+    return " to ".join(number(0.0 if abs(end) < noise else end) for end in (low, high))
 
 
 def verbatim(value: Any) -> str:

@@ -1,7 +1,9 @@
 """The command line, run as a user would, minus the interactive explorer."""
 
 import json
+import re
 from html.parser import HTMLParser
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -247,3 +249,14 @@ def test_config_command(tmp_path):
 
 def test_explorer_needs_a_terminal(rides_csv):
     assert "interactive terminal" in run("tui", rides_csv, code=1).stderr
+
+
+@pytest.mark.parametrize(
+    "command", ["inspect", "schema", "stats", "missing", "outliers", "distributions"]
+)
+def test_tables_fit_eighty_columns(command):
+    """Figures stay whole at the usual width; only long text may be shortened."""
+    example = Path(__file__).parent.parent / "examples" / "rides.csv"
+    result = CliRunner().invoke(app, [command, str(example)], env={"COLUMNS": "80"})
+    assert result.exit_code == 0
+    assert not re.search(r"\d…", result.stdout.replace("2024-01-…", ""))

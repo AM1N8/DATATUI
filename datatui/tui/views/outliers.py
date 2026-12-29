@@ -92,7 +92,7 @@ class OutliersView(TableView):
                 [
                     (
                         "Normal range",
-                        f"{fmt.number(item.iqr_lower_bound)} to {fmt.number(item.iqr_upper_bound)}",
+                        fmt.span(item.iqr_lower_bound, item.iqr_upper_bound),
                     ),
                     ("Method", "within 1.5 times the interquartile range of the middle half"),
                 ]

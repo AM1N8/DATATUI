@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import polars as pl
 from rich import box
 from rich.cells import cell_len
-from rich.console import Group, RenderableType
+from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
+from rich.measure import Measurement
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -55,6 +57,22 @@ def _name(name: str) -> str:
 def _numbers(values: Iterable[float | None], count: int) -> list[str]:
     """Without any values the figures are placeholders, not measurements."""
     return [fmt.number(value) if count else fmt.MISSING for value in values]
+
+
+@dataclass(frozen=True)
+class _Gauge:
+    """A gauge that is drawn at the width its column gets, never cut short."""
+
+    share: float
+    color: str
+    track: str
+
+    def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
+        return Measurement(1, METER)
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = min(METER, options.max_width)
+        yield terminal.meter(self.share, width, self.color, self.track)
 
 
 class Renderer:
@@ -118,8 +136,8 @@ class Renderer:
     def heading(self, text: str) -> Text:
         return Text(text, "bold")
 
-    def _share(self, percentage: float, color: str) -> Text:
-        return terminal.meter(percentage / 100, METER, color, self.palette.neutral)
+    def _share(self, percentage: float, color: str) -> _Gauge:
+        return _Gauge(percentage / 100, color, self.palette.neutral)
 
     # -- overview ----------------------------------------------------------------------
 
@@ -228,16 +246,13 @@ class Renderer:
             groups.setdefault(type(item), []).append((name, item))
         blocks: list[RenderableType] = []
         if items := groups.get(NumericStats):
-            grid = self.table(
-                "Numeric", ">Mean", ">Std", ">Min", ">25%", ">Median", ">75%", ">Max", ">Zeros"
-            )
+            grid = self.table("Numeric", ">Mean", ">Std", ">Min", ">25%", ">Median", ">75%", ">Max")
             for name, item in items:
                 figures = (item.mean, item.std, item.min, item.q25, item.median, item.q75, item.max)
-                grid.add_row(self.name_cell(name, kinds[name]), *_numbers(figures, item.count),
-                             f"{item.zero_count:,}")  # fmt: skip
+                grid.add_row(self.name_cell(name, kinds[name]), *_numbers(figures, item.count))
             blocks.append(grid)
         if items := groups.get(CategoricalStats):
-            grid = self.table("Categorical", ">Values", "Most common", "", ">Share")
+            grid = self.table("Categorical", ">Values", "Most common", "~", ">Share")
             for name, item in items:
                 share = item.mode_percentage
                 grid.add_row(
@@ -376,7 +391,7 @@ class Renderer:
     def missing(
         self, columns: Iterable[Any], kinds: dict[str, DataType], causes: dict[str, GapCause | None]
     ) -> Table:
-        grid = self.table("Column", ">Missing", ">Share", "", "Gaps follow")
+        grid = self.table("Column", ">Missing", ">Share", "~", "Gaps follow")
         for column in columns:
             share = column.missing_percentage
             grid.add_row(
@@ -412,7 +427,7 @@ class Renderer:
         several = len(methods) > 1
         heads = [f">{OUTLIER_METHODS[method][0]}" for method in methods]
         grid = self.table(
-            "Column", *heads, *([">Any method"] if several else []), ">Share", "", "Normal range"
+            "Column", *heads, *([">Any"] if several else []), ">Share", "~", "Normal range"
         )
         for item in items:
             counts = [getattr(item, OUTLIER_METHODS[method][1]) for method in methods]
@@ -425,7 +440,7 @@ class Renderer:
                 fmt.percent(share),
                 self._share(share, self.palette.severity(share, 1, 5)),
                 Text(
-                    f"{fmt.number(item.iqr_lower_bound)} to {fmt.number(item.iqr_upper_bound)}",
+                    fmt.span(item.iqr_lower_bound, item.iqr_upper_bound),
                     self.palette.muted,
                 ),
             )
@@ -452,7 +467,7 @@ class Renderer:
     # -- correlations ------------------------------------------------------------------
 
     def correlations(self, pairs: Iterable[CorrelationPair]) -> Table:
-        grid = self.table("Columns", "", ">Strength", "", "", "Measure", ">p")
+        grid = self.table("Columns", "", ">Strength", "~", "", "Measure", ">p")
         for pair in pairs:
             value = pair.correlation
             color = self.palette.series[0 if value >= 0 else 1]
@@ -470,14 +485,13 @@ class Renderer:
     # -- distributions -----------------------------------------------------------------
 
     def distributions(self, items: Iterable[DistributionInfo]) -> Table:
-        grid = self.table("Column", "Histogram", "Shape", ">Skewness", ">Kurtosis", "Best fit")
+        grid = self.table("Column", "Histogram", "Shape", ">Skewness", "Best fit")
         for item in items:
             grid.add_row(
                 self.name_cell(item.column_name, DataType.NUMERIC),
                 terminal.sparkline(item.histogram["counts"], METER, self.palette.mark),
                 fmt.label(item.distribution_type),
                 fmt.number(item.skewness),
-                fmt.number(item.kurtosis),
                 Text(item.fit_label, self.palette.muted),
             )
         return grid
