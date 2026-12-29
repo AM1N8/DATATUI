@@ -175,7 +175,7 @@ class ColumnScreen(ModalScreen[None]):
         dialog = self.query_one("#column", Vertical)
         # As Text, because a plain string is parsed as markup and a column may
         # be called "[b]".
-        dialog.border_title = Text(fmt.truncate(fmt.label(self.column), 60))
+        dialog.border_title = Text(fmt.truncate(fmt.name(self.column), 60))
         width = self.query_one(VerticalScroll).scrollable_content_region.width
         if width > 0:
             self._draw(self.column, width)

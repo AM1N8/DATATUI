@@ -50,7 +50,8 @@ def test_sizes_and_words():
     assert fmt.plural(1, "row") == "1 row"
     assert fmt.plural(2000, "row") == "2,000 rows"
     assert fmt.label("log_normal") == "log normal"
-    assert fmt.label(" ") == "(unnamed)"
+    assert fmt.name("log_normal") == "log_normal"
+    assert fmt.name(" ") == "(unnamed)"
 
 
 def test_truncate_counts_cells_not_characters():

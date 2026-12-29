@@ -101,7 +101,7 @@ class MissingView(TableView):
         cause = self.analyzer.gap_cause(name)
         if cause is None:
             return Text("No other column predicts the gaps, so they may well be random.")
-        other = (fmt.truncate(fmt.label(cause.column), 40), "bold")
+        other = (fmt.truncate(fmt.name(cause.column), 40), "bold")
         if cause.through == "gaps":
             return Text.assemble("The gaps are mostly the same ones as in ", other, ".")
         if cause.strength > DECIDED:

@@ -285,7 +285,7 @@ class TableView(View):
         if self.highlighted is not row:
             return
         pane = self.pane
-        title = " and ".join(fmt.truncate(fmt.label(name), 40) for name in row.columns)
+        title = " and ".join(fmt.truncate(fmt.name(name), 40) for name in row.columns)
         pane.border_title = Text(title)  # a plain string would be parsed as markup
         pane.query_one(Pane).show(content)
         pane.scroll_home(animate=False)

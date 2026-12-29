@@ -15,6 +15,7 @@ __all__ = [
     "dtype",
     "label",
     "megabytes",
+    "name",
     "number",
     "p_value",
     "percent",
@@ -114,9 +115,14 @@ def plural(count: int, noun: str) -> str:
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
 
 
-def label(name: str) -> str:
-    """Turn a ``snake_case`` key into words; blank column names stay visible."""
-    return name.replace("_", " ") if name.strip() else "(unnamed)"
+def label(key: str) -> str:
+    """Turn one of our own ``snake_case`` keys into words."""
+    return key.replace("_", " ")
+
+
+def name(text: str) -> str:
+    """A column name or category as it is in the file, with blanks made visible."""
+    return text if text.strip() else "(unnamed)"
 
 
 def truncate(text: Any, width: int) -> str:

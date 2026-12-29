@@ -139,16 +139,14 @@ class CorrelationsView(TableView):
             data = prepare(PLOTS["scatter"], df, {"x": first, "y": second}, kinds)
             x, y, _ = data.points(self.palette)
             return Group(
-                Text(
-                    f"{fmt.label(second)} (up) by {fmt.label(first)} (across)", self.palette.muted
-                ),
+                Text(f"{fmt.name(second)} (up) by {fmt.name(first)} (across)", self.palette.muted),
                 terminal.scatter_plot(x, y, width, 14, self.palette),
             )
         if numeric:
             (number,) = numeric
             group = second if number == first else first
             return Group(
-                Text(f"{fmt.label(number)} by {fmt.label(group)}", self.palette.muted),
+                Text(f"{fmt.name(number)} by {fmt.name(group)}", self.palette.muted),
                 terminal.group_plot(_groups(df, number, group), width, self.palette),
             )
         return self.render_as.cross_table(df, first, second)

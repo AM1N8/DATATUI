@@ -46,14 +46,14 @@ class ColumnProvider(Provider):
     async def discover(self) -> Hits:
         for name in self._columns[:20]:
             yield DiscoveryHit(
-                Text(f"Column: {fmt.label(name)}"),
+                Text(f"Column: {fmt.name(name)}"),
                 partial(self.app.inspect_column, name),  # type: ignore[attr-defined]
             )
 
     async def search(self, query: str) -> Hits:
         matcher = self.matcher(query)
         for name in self._columns:
-            text = f"Column: {fmt.label(name)}"
+            text = f"Column: {fmt.name(name)}"
             if (score := matcher.match(text)) > 0:
                 yield Hit(
                     score,

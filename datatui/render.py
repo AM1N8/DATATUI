@@ -368,7 +368,7 @@ class Renderer:
                               bgcolor=self.palette.sequential(share))  # fmt: skip
                 cells.append(Text(f"{share * 100:.0f}%".rjust(8) + " ", shade))
             grid.add_row(fmt.truncate(name, 20), *cells)
-        caption = f"{fmt.label(columns)} across, as a share of each {fmt.label(rows)}"
+        caption = f"{fmt.name(columns)} across, as a share of each {fmt.name(rows)}"
         return Group(Text(caption, self.palette.muted), grid)
 
     # -- missing values ----------------------------------------------------------------
@@ -490,9 +490,10 @@ class Renderer:
         ]
         if not results:
             return Text("Too few distinct values to test for normality", self.palette.muted)
-        grid = self.table("Normality test", ">p", "")
+        grid = self.table("Normality test", ">p", "Normal?")
         for label, result in results:
-            verdict = "could be normal" if result["is_normal"] else "not normal"
+            # Passing a test does not prove normality, so it never says "yes".
+            verdict = "maybe" if result["is_normal"] else "no"
             grid.add_row(
                 label,
                 fmt.p_value(result["p_value"]),

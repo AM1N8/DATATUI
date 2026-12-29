@@ -1,9 +1,12 @@
 import numpy as np
 import polars as pl
 import pytest
+from matplotlib.legend import Legend
+from matplotlib.text import Text
 from rich.cells import cell_len
 
 from datatui.core.analyzer import DataAnalyzer
+from datatui.core.kinds import DataType
 from datatui.palette import DARK, PALETTES
 from datatui.visualizers import terminal
 from datatui.visualizers.canvas import Canvas
@@ -137,3 +140,24 @@ def test_filenames_are_portable():
     df = pl.DataFrame({"a/b: c*": [1, 2], "数据": [1, 2]})
     data = prepare(PLOTS["box"], df, {"columns": df.columns})
     assert default_filename(PLOTS["box"], data, "png") == "box_a-b-c_数据.png"
+
+
+@pytest.mark.parametrize("name", ["_hidden", r"$\frac$", "$a$", "<b>&", "[red]"])
+def test_images_show_names_as_they_are(name):
+    """Matplotlib hides labels that start with _ and reads $...$ as maths."""
+    df = pl.DataFrame({name: [1.0, 2, 3, 4], "y": [2.0, 1, 4, 3], "group": [name, "b"] * 2})
+    kinds = {name: DataType.NUMERIC, "y": DataType.NUMERIC, "group": DataType.CATEGORICAL}
+    for key, values in {
+        "scatter": {"x": name, "y": "y", "hue": "group"},
+        "pair": {"columns": [name, "y"], "hue": "group"},
+        "histogram": {"column": name},
+        "categorical": {"column": "group"},
+    }.items():
+        plot = PLOTS[key]
+        figure = plot.draw(prepare(plot, df, values, kinds))
+        figure.canvas.draw()
+        shown = [text for text in figure.findobj(Text) if name in text.get_text()]
+        assert shown, key
+        assert not any(text.get_parse_math() for text in shown)
+        for legend in figure.findobj(Legend):
+            assert len(legend.get_texts()) == 2, key

@@ -73,6 +73,7 @@ def styled(palette: Palette) -> Iterator[None]:
         "legend.frameon": False,
         "legend.labelcolor": palette.muted,
         "font.size": 10.5,
+        "text.parse_math": False,  # a column may be called "$a$"
     }
     with _STYLE_LOCK, matplotlib.rc_context(settings):
         yield
@@ -81,6 +82,11 @@ def styled(palette: Palette) -> Iterator[None]:
 def _figure(width: float, height: float) -> tuple[Figure, Axes]:
     figure = Figure(figsize=(width, height), layout="constrained")
     return figure, figure.add_subplot()
+
+
+def _legend(name: str) -> str:
+    """Matplotlib leaves out entries that start with an underscore."""
+    return f" {name}" if name.startswith("_") else fmt.name(name)
 
 
 def _compact(axis: Any) -> None:
@@ -131,8 +137,8 @@ def draw_histogram(data: PlotData, palette: Palette) -> Figure:
             label=f"{label} {fmt.number(value)}",
         )
     axes.legend(loc="upper right")
-    axes.set_title(f"Distribution of {fmt.label(name)}")
-    axes.set_xlabel(fmt.label(name))
+    axes.set_title(f"Distribution of {fmt.name(name)}")
+    axes.set_xlabel(fmt.name(name))
     return figure
 
 
@@ -151,7 +157,7 @@ def _small_multiples(
         axes.set_xticks([])
         axes.grid(axis="x", visible=False)
         axes.spines["bottom"].set_visible(False)
-        axes.set_title(fmt.truncate(fmt.label(name), 22), fontsize=11)
+        axes.set_title(fmt.truncate(fmt.name(name), 22), fontsize=11)
         _compact(axes.yaxis)
     note = "" if len(names) == 1 else "  ·  each panel has its own scale"
     figure.suptitle(title + note, x=0.01, ha="left", color=palette.muted, fontsize=11)
@@ -239,7 +245,7 @@ def draw_distribution(data: PlotData, palette: Palette) -> Figure:
         ends = np.array([expected[0], expected[-1]])
         axes.plot(ends, slope * ends + intercept, color=palette.series[1], linewidth=1.5)
     _compact(axes.yaxis)
-    figure.suptitle(fmt.label(name), x=0.01, ha="left", fontsize=16, fontweight="bold")
+    figure.suptitle(fmt.name(name), x=0.01, ha="left", fontsize=16, fontweight="bold")
     return figure
 
 
@@ -269,7 +275,7 @@ def draw_heatmap(data: PlotData, palette: Palette) -> Figure:
                     fontsize=9,
                     color=palette.surface if strong else palette.text,
                 )
-    labels = [fmt.truncate(fmt.label(name), 24) for name in names]
+    labels = [fmt.truncate(fmt.name(name), 24) for name in names]
     axes.set_xticks(range(size - 1), labels[:-1], rotation=40, ha="right")
     axes.set_yticks(range(1, size), labels[1:])
     axes.set_ylim(size - 0.5, 0.5)
@@ -296,8 +302,8 @@ def draw_scatter(data: PlotData, palette: Palette) -> Figure:
             style = {"s": size, "color": color, "alpha": 0.65, "linewidths": 0}
             # Pooled groups go underneath, or they would bury the named ones.
             order = 1 if color == palette.muted else 2
-            axes.scatter(x[mask], y[mask], label=fmt.label(name), zorder=order, **style)
-        axes.legend(title=fmt.label(data.values["hue"]), loc="best")
+            axes.scatter(x[mask], y[mask], label=_legend(name), zorder=order, **style)
+        axes.legend(title=fmt.name(data.values["hue"]), loc="best")
     else:
         axes.scatter(x, y, s=size, color=palette.mark, alpha=0.55, linewidths=0)
         if trend := trend_line(x, y):
@@ -312,9 +318,9 @@ def draw_scatter(data: PlotData, palette: Palette) -> Figure:
             )
             axes.legend(loc="best")
     axes.set(
-        title=f"{fmt.label(y_name)} by {fmt.label(x_name)}",
-        xlabel=fmt.label(x_name),
-        ylabel=fmt.label(y_name),
+        title=f"{fmt.name(y_name)} by {fmt.name(x_name)}",
+        xlabel=fmt.name(x_name),
+        ylabel=fmt.name(y_name),
     )
     _compact(axes.xaxis)
     _compact(axes.yaxis)
@@ -358,13 +364,13 @@ def draw_pair(data: PlotData, palette: Palette) -> Figure:
                 axes.yaxis.set_major_locator(MaxNLocator(3))
                 _compact(axes.yaxis)
             if row == size - 1:
-                axes.set_xlabel(fmt.truncate(fmt.label(horizontal), 20))
+                axes.set_xlabel(fmt.truncate(fmt.name(horizontal), 20))
             if column == 0:
-                axes.set_ylabel(fmt.truncate(fmt.label(vertical), 20))
+                axes.set_ylabel(fmt.truncate(fmt.name(vertical), 20))
     if groups:
         marks = [Line2D([], [], marker="o", linestyle="", color=color) for *_, color in groups]
-        labels = [fmt.label(name) for name, *_ in groups]
-        figure.legend(marks, labels, title=fmt.label(data.values["hue"]), loc="upper right")
+        labels = [_legend(name) for name, *_ in groups]
+        figure.legend(marks, labels, title=fmt.name(data.values["hue"]), loc="upper right")
     figure.suptitle("Pairwise relationships", x=0.01, ha="left", fontsize=14, fontweight="bold")
     return figure
 
@@ -373,7 +379,7 @@ def draw_categorical(data: PlotData, palette: Palette) -> Figure:
     name = data.values["column"]
     rows, total, hidden = data.frequencies()
     figure, axes = _figure(10, max(2.6, 0.38 * len(rows) + 1.4))
-    labels = [fmt.truncate(fmt.label(value), 32) for value, _ in rows]
+    labels = [fmt.truncate(fmt.name(value), 32) for value, _ in rows]
     counts = [count for _, count in rows]
     positions = range(len(rows))
     axes.barh(positions, counts, height=0.68, color=palette.mark)
@@ -389,7 +395,7 @@ def draw_categorical(data: PlotData, palette: Palette) -> Figure:
     axes.tick_params(axis="y", length=0)
     axes.spines["bottom"].set_visible(False)
     suffix = f" (top {len(rows)} of {len(rows) + hidden})" if hidden else ""
-    axes.set_title(f"{fmt.label(name)}{suffix}")
+    axes.set_title(f"{fmt.name(name)}{suffix}")
     return figure
 
 
@@ -411,7 +417,7 @@ def draw_missing(data: PlotData, palette: Palette) -> Figure:
     )
     rows = max(1, len(data.df))
     empty = [fmt.percent(data.df[name].null_count() / rows * 100) for name in names]
-    labels = [fmt.truncate(fmt.label(name), 26) for name in names]
+    labels = [fmt.truncate(fmt.name(name), 26) for name in names]
     axes.set_yticks(range(len(names)), [f"{a}  {b}" for a, b in zip(labels, empty, strict=True)])
     axes.set_yticks(np.arange(-0.5, len(names)), minor=True)
     axes.set_xticks([0, len(shares[names[0]]) - 1], ["first row", "last row"])
@@ -441,7 +447,7 @@ def draw_timeseries(data: PlotData, palette: Palette) -> Figure:
         )
         axes.legend(loc="best")
     note = " (averaged)" if averaged else ""
-    axes.set_title(f"{fmt.label(y_name)} over {fmt.label(x_name)}{note}")
-    axes.set_ylabel(fmt.label(y_name))
+    axes.set_title(f"{fmt.name(y_name)} over {fmt.name(x_name)}{note}")
+    axes.set_ylabel(fmt.name(y_name))
     _compact(axes.yaxis)
     return figure

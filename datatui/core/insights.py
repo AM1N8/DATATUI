@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
-from datatui.formatting import label, percent, plural
+from datatui.formatting import name as as_is
+from datatui.formatting import percent, plural
 
 from .correlations import METHOD_LABELS, strength_text
 from .loader import is_duplicate_name, is_unnamed
@@ -65,7 +66,7 @@ def find_insights(
 
 
 def _names(columns: list[str]) -> str:
-    shown = ", ".join(label(name) if not name.strip() else name for name in columns[:3])
+    shown = ", ".join(map(as_is, columns[:3]))
     return f"{shown} and {len(columns) - 3} more" if len(columns) > 3 else shown
 
 

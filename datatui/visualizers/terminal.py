@@ -189,14 +189,14 @@ def bar_chart(
     if height is not None and len(items) > height:
         hidden = len(items) - max(1, height - 1)
         items = items[: len(items) - hidden]
-    label_width = min(max(cell_len(fmt.label(label)) for label, _, _ in items), max(6, width // 3))
+    label_width = min(max(cell_len(fmt.name(label)) for label, _, _ in items), max(6, width // 3))
     note_width = max(cell_len(note) for _, _, note in items)
     room = max(4, width - label_width - note_width - 2)
     top = max(value for _, value, _ in items) or 1
     lines = []
     for label, value, note in items:
         length = max(1 if value > 0 else 0, round(value / top * room))
-        line = Text(_pad(fmt.label(label), label_width) + " ", style=palette.text, no_wrap=True)
+        line = Text(_pad(fmt.name(label), label_width) + " ", style=palette.text, no_wrap=True)
         # Three-quarter blocks leave a gap between one bar and the next.
         line.append("▆" * length, color or palette.mark)
         line.append(f" {note}", palette.muted)
@@ -246,7 +246,7 @@ def box_plot(boxes: Sequence[BoxStats], width: int, palette: Palette = DARK) -> 
             middle += f" · {fmt.plural(len(box.outliers), 'outlier')}"
         scale = _scale_line([fmt.axis(low), middle, fmt.axis(high)], room)
         lines += [
-            Text(fmt.truncate(fmt.label(box.label), room), style=f"bold {palette.text}"),
+            Text(fmt.truncate(fmt.name(box.label), room), style=f"bold {palette.text}"),
             _draw_box(box, low, high, room, palette),
             Text(scale, style=palette.muted),
             Text(),
@@ -262,14 +262,14 @@ def group_plot(boxes: Sequence[BoxStats], width: int, palette: Palette = DARK) -
     """
     if not boxes:
         return _message("No rows have both values", palette)
-    label_width = min(max(cell_len(fmt.label(box.label)) for box in boxes), max(8, width // 4))
+    label_width = min(max(cell_len(fmt.name(box.label)) for box in boxes), max(8, width // 4))
     notes = [f" {fmt.number(box.median)}" for box in boxes]
     note_width = max(map(len, notes))
     room = max(_MIN_PLOT, width - label_width - note_width - 1)
     low, high = min(box.low for box in boxes), max(box.high for box in boxes)
     lines = [Text(" " * (label_width + 1 + room) + "median".rjust(note_width), palette.muted)]
     for box, note in zip(boxes, notes, strict=True):
-        line = Text(_pad(fmt.label(box.label), label_width) + " ", style=palette.text)
+        line = Text(_pad(fmt.name(box.label), label_width) + " ", style=palette.text)
         inside = replace(box, outliers=tuple(v for v in box.outliers if low <= v <= high))
         # A thin body, or boxes on neighbouring rows would run into each other.
         line.append_text(_draw_box(inside, low, high, room, palette, body="━"))
@@ -314,7 +314,7 @@ def violin_plot(
     room = max(20, width)
     lines = []
     for label, values in samples:
-        lines.append(Text(fmt.truncate(fmt.label(label), room), style=f"bold {palette.text}"))
+        lines.append(Text(fmt.truncate(fmt.name(label), room), style=f"bold {palette.text}"))
         low, high = float(values.min()), float(values.max())
         curve = density(values)
         if curve is None:
@@ -411,7 +411,7 @@ def scatter_plot(
         legend = Text(" " * gutter, no_wrap=True)
         for name, _, color in series:
             legend.append("● ", color)
-            legend.append(f"{fmt.truncate(fmt.label(name), 20)}  ", palette.muted)
+            legend.append(f"{fmt.truncate(fmt.name(name), 20)}  ", palette.muted)
         lines.insert(0, legend)
     return _stack(lines)
 
@@ -457,7 +457,7 @@ def heatmap(
     if len(labels) < 2:
         return _message("At least two columns are needed", palette)
     digits = len(str(len(labels)))
-    label_width = min(max(cell_len(fmt.label(name)) for name in labels), max(8, width // 4))
+    label_width = min(max(cell_len(fmt.name(name)) for name in labels), max(8, width // 4))
     side = digits + 1 + label_width + 1
     cell = max(2, min(8, (width - side) // len(labels)))
     shown = min(len(labels), max(1, (width - side) // cell))
@@ -470,7 +470,7 @@ def heatmap(
     lines = [header]
     for index in range(shown):
         line = Text(f"{index + 1:>{digits}} ", style=palette.muted, no_wrap=True)
-        line.append(_pad(fmt.label(labels[index]), label_width) + " ", palette.text)
+        line.append(_pad(fmt.name(labels[index]), label_width) + " ", palette.text)
         for column in range(shown):
             value = matrix[index][column]
             if value is None:
@@ -498,12 +498,12 @@ def missing_matrix(
         return _message("No rows to show", palette)
     names = list(shares)
     limit = len(names) if height is None else max(1, height - 2)
-    label_width = min(max(cell_len(fmt.label(name)) for name in names), max(8, width // 4))
+    label_width = min(max(cell_len(fmt.name(name)) for name in names), max(8, width // 4))
     room = max(_MIN_PLOT, width - label_width - 1)
     lines = []
     for name in names[:limit]:
         buckets = np.asarray(shares[name], dtype=float)
-        line = Text(_pad(fmt.label(name), label_width) + " ", style=palette.text, no_wrap=True)
+        line = Text(_pad(fmt.name(name), label_width) + " ", style=palette.text, no_wrap=True)
         for index in range(room):
             start = index * len(buckets) // room
             stop = max(start + 1, (index + 1) * len(buckets) // room)
@@ -538,7 +538,7 @@ def pair_grid(
         for column, horizontal in enumerate(names):
             x, y = data[horizontal], data[vertical]
             if row == column:
-                panels.append(_caption(fmt.label(vertical), cell_width, cell_height, palette.text))
+                panels.append(_caption(fmt.name(vertical), cell_width, cell_height, palette.text))
             elif row > column:
                 canvas = Canvas(cell_width, cell_height)
                 points = zip(

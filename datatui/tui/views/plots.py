@@ -77,7 +77,7 @@ class PlotsView(View):
 
     def restyle(self) -> None:
         if self.result is not None:
-            self._draw()
+            self.choose(self.plot.key)
 
     def focus_main(self) -> None:
         self.query_one("#types", OptionList).focus()
@@ -120,7 +120,7 @@ class PlotsView(View):
 
         def label(name: str, width: int) -> Text:
             glyph = (KIND_GLYPHS[kinds[name]], self.palette.kind(kinds[name]))
-            return Text.assemble(glyph, " ", fmt.truncate(fmt.label(name), width))
+            return Text.assemble(glyph, " ", fmt.truncate(fmt.name(name), width))
 
         if field.many:
             chosen = value or []
