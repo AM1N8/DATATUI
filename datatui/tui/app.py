@@ -78,7 +78,7 @@ class DatatuiApp(App[None]):
         Binding("left_square_bracket", "step(-1)", "Previous view", show=False),
         Binding("right_square_bracket", "step(1)", "Next view", show=False),
         Binding("e", "report", "Report"),
-        Binding("r", "reload", "Reload"),
+        Binding("r", "reload", "Reload", show=False),
         Binding("t", "next_theme", "Theme"),
         Binding("question_mark", "help", "Help", key_display="?"),
         Binding("q", "quit", "Quit"),

@@ -438,7 +438,8 @@ def suggest(plot: PlotType, analyzer: DataAnalyzer) -> dict[str, Any]:
         pairs = analyzer.analyze_correlations()["pearson"]
         related = [p for p in pairs if p.column1 in numeric and p.column2 in numeric]
         if related:
-            values["x"], values["y"] = related[0].column1, related[0].column2
+            strongest = max(related, key=lambda pair: abs(pair.correlation))
+            values["x"], values["y"] = strongest.column1, strongest.column2
         elif len(numeric) > 1:
             values["y"] = numeric[1]
     return values

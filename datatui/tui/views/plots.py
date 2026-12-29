@@ -59,7 +59,8 @@ class PlotsView(View):
                 )
                 yield Vertical(id="fields")
                 yield Button("Save image", id="save")
-            with VerticalScroll(id="preview", classes="panel"):
+            with VerticalScroll(id="preview", classes="panel") as preview:
+                preview.border_title = "Preview"
                 yield Pane(id="chart")
 
     def analyse(self, analyzer: DataAnalyzer) -> dict[str, dict[str, Any]]:
