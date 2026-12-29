@@ -114,6 +114,14 @@ def test_a_file_that_cannot_be_read_can_be_retried(tmp_path):
     drive(path, script)
 
 
+def test_a_narrow_sidebar_still_marks_problems(rides_file):
+    async def script(app, pilot):
+        assert "•" in app.query_one("#nav-outliers").render().plain
+        assert "•" not in app.query_one("#nav-schema").render().plain
+
+    drive(rides_file, script, size=(80, 24))
+
+
 def test_filter_and_sort(rides_file):
     async def script(app, pilot):
         await pilot.press("2")
@@ -194,12 +202,17 @@ def test_report_and_image_are_saved(rides_file, tmp_path):
 
 def test_changing_theme_redraws(rides_file):
     async def script(app, pilot):
-        await pilot.press("7")
-        for name in [*list(PALETTES)[1:], "dark"]:
-            await pilot.press("t")
+        for view in VIEWS:
+            app.show_view(view.KEY)
             await settle(app, pilot)
-            assert app.palette.name == name
-            assert app.theme == f"datatui-{name}"
+            for name in [*list(PALETTES)[1:], "dark"]:
+                await pilot.press("t")
+                await settle(app, pilot)
+                assert app.palette.name == name
+                assert app.theme == f"datatui-{name}"
+                headline = app.query_one(f"#{view.KEY} Headline", Static).content
+                assert app.palette.muted in str(headline.spans), view.KEY
+                assert app.query_one("#nav-schema").readout.style == app.palette.muted
 
     drive(rides_file, script)
 

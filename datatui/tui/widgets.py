@@ -82,7 +82,8 @@ class NavItem(Widget):
     """A view in the sidebar, with its key and its most telling figure."""
 
     current: reactive[bool] = reactive(False)
-    readout: reactive[Text] = reactive(Text)
+    # Rich calls two texts equal when only their colour differs, so always redraw.
+    readout: reactive[Text] = reactive(Text, always_update=True)
 
     class Chosen(Message):
         def __init__(self, view: str):
@@ -107,8 +108,9 @@ class NavItem(Widget):
         line = Text("▌" if self.current else " ", palette.primary, no_wrap=True)
         line.append(f"{self.number}", palette.primary if self.current else palette.muted)
         if width < 12:
-            severity = self.readout.spans[0].style if self.readout.spans else ""
-            return line.append(" ").append("•" if severity else " ", severity)
+            # No room for the figure, but still say where something needs a look.
+            serious = self.readout.style in (palette.warning, palette.error)
+            return line.append(" ").append("•" if serious else " ", self.readout.style)
         line.append(f" {self.label}", "bold" if self.current else palette.text)
         gap = width - line.cell_len - self.readout.cell_len - 1
         return line.append(" " * max(1, gap)).append_text(self.readout)
