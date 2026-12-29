@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import re
+from datetime import datetime
 from typing import Any
 
 from rich.cells import cell_len, set_cell_size
@@ -10,6 +12,7 @@ from rich.cells import cell_len, set_cell_size
 __all__ = [
     "MISSING",
     "axis",
+    "dtype",
     "label",
     "megabytes",
     "number",
@@ -18,6 +21,7 @@ __all__ = [
     "plural",
     "signed",
     "truncate",
+    "verbatim",
 ]
 
 MISSING = "–"
@@ -38,6 +42,29 @@ def number(value: Any) -> str:
     if magnitude >= 1:
         return f"{value:,.2f}"
     return f"{value:.3f}"
+
+
+def verbatim(value: Any) -> str:
+    """Show a value as it is stored, less noise such as seconds that are zero."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return str(value)
+        small = 0 < abs(value) < 0.001
+        return number(value) if small or abs(value) >= 1e12 else f"{round(value, 4):,}"
+    if isinstance(value, datetime) and not (value.second or value.microsecond):
+        return value.isoformat(" ", "minutes")
+    return str(value)
+
+
+def dtype(name: str) -> str:
+    """Shorten a Polars type: ``Datetime(time_unit='us', ...)`` is ``Datetime``."""
+    name = re.sub(
+        r"Datetime\(time_unit='\w+', time_zone=(?:None|'([^']*)')\)",
+        lambda match: f"Datetime ({match[1]})" if match[1] else "Datetime",
+        name,
+    )
+    name = re.sub(r"(Duration|Categorical|Enum)\([^)]*\)", r"\1", name)
+    return re.sub(r"\b(precision|scale|shape)=", "", name)
 
 
 def signed(value: float | None) -> str:

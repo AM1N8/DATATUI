@@ -4,6 +4,7 @@ from decimal import Decimal
 from enum import Enum
 
 import numpy as np
+import polars as pl
 import pytest
 
 from datatui import formatting as fmt
@@ -77,3 +78,36 @@ def test_jsonable_covers_awkward_values():
         "a | b": "red", "nan": None, "np": 1.5, "flag": True,
         "array": [0, 1], "day": "2024-01-02", "money": 1.5,
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (4.9, "4.9"),
+        (7.0, "7.0"),
+        (205707.41, "205,707.41"),
+        (0.0000012, "1.20e-06"),
+        (float("nan"), "nan"),
+        (dt.datetime(2024, 1, 3, 15, 50), "2024-01-03 15:50"),
+        (dt.datetime(2024, 1, 3, 15, 50, 9), "2024-01-03 15:50:09"),
+        ("text", "text"),
+    ],
+)
+def test_verbatim(value, expected):
+    assert fmt.verbatim(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("dtype", "expected"),
+    [
+        (pl.Datetime("us"), "Datetime"),
+        (pl.Datetime("ms", "UTC"), "Datetime (UTC)"),
+        (pl.Duration("us"), "Duration"),
+        (pl.Decimal(10, 2), "Decimal(10, 2)"),
+        (pl.Enum(["a", "b"]), "Enum"),
+        (pl.List(pl.Datetime("us")), "List(Datetime)"),
+        (pl.Int64, "Int64"),
+    ],
+)
+def test_dtype(dtype, expected):
+    assert fmt.dtype(str(dtype)) == expected
